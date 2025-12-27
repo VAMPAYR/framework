@@ -1,0 +1,516 @@
+"""
+E-S Framework: Flask Web Application
+
+Chat-style interface for the E-S Projection Audit system.
+
+Based on the E-S framework by Albaraa Mesawi.
+"""
+
+import logging
+import asyncio
+from pathlib import Path
+from typing import Optional
+import os
+
+from flask import Flask, render_template, request, jsonify, session
+from flask_cors import CORS
+from werkzeug.utils import secure_filename
+
+# Import our modules
+from ..config import get_settings
+from ..core.models import AuditRequest, AuditResult
+from ..core.audit_engine import ESProjectionAudit
+from ..core.gap_analysis import GapAnalyzer
+from ..core.request_classifier import classify_request
+from ..core.evidence import assess_evidence_quality, format_evidence_summary
+from ..core.claim_analyzer import ClaimAnalyzer
+from ..ai.gemini_client import GeminiClient
+from ..ai.academic_client import AcademicSearcher
+from ..documents.pdf_processor import PDFProcessor
+from ..documents.rag_system import RAGSystem
+from ..knowledge.database import Database
+
+logger = logging.getLogger(__name__)
+
+# Initialize Flask app
+app = Flask(__name__)
+settings = get_settings()
+
+app.secret_key = settings.secret_key
+app.config['MAX_CONTENT_LENGTH'] = 16 * 1024 * 1024  # 16MB max file size
+
+CORS(app)
+
+# Initialize components
+db = Database()
+gemini = GeminiClient()
+academic_searcher = AcademicSearcher()
+pdf_processor = PDFProcessor()
+rag_system = RAGSystem()
+gap_analyzer = GapAnalyzer()
+audit_engine = ESProjectionAudit(ai_client=gemini)
+claim_analyzer = ClaimAnalyzer(ai_client=gemini)
+
+
+# ========================================
+# Helper Functions
+# ========================================
+
+def run_async(coro):
+    """Run an async coroutine synchronously."""
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    try:
+        return loop.run_until_complete(coro)
+    finally:
+        loop.close()
+
+
+async def handle_premise_analysis(query: str, sources) -> dict:
+    """Analyze hidden and explicit premises in a statement."""
+    prompt = f"""Analyze the following statement and identify its premises:
+
+STATEMENT: {query}
+
+Identify:
+1. EXPLICIT PREMISES - assumptions that are directly stated
+2. HIDDEN PREMISES - assumptions that are implied but not stated
+3. QUESTIONABLE PREMISES - assumptions that might not hold true
+
+Return as JSON:
+{{
+    "explicit_premises": ["list of stated assumptions"],
+    "hidden_premises": ["list of unstated but assumed things"],
+    "questionable_premises": ["premises that should be examined"],
+    "summary": "Brief summary of the premise analysis"
+}}"""
+    
+    result = await gemini._generate_json(prompt)
+    
+    if not result:
+        return {
+            "type": "premise_analysis",
+            "explicit_premises": [],
+            "hidden_premises": ["Could not analyze - please try again"],
+            "questionable_premises": []
+        }
+    
+    return {
+        "type": "premise_analysis",
+        "explicit_premises": result.get("explicit_premises", []),
+        "hidden_premises": result.get("hidden_premises", []),
+        "questionable_premises": result.get("questionable_premises", [])
+    }
+
+
+async def handle_gap_analysis(query: str, sources) -> dict:
+    """Find research gaps in a topic area."""
+    source_context = "\n".join([
+        f"- {s.title}" for s in sources[:5]
+    ]) if sources else "No sources found"
+    
+    prompt = f"""Analyze research gaps for the following topic:
+
+TOPIC: {query}
+
+AVAILABLE LITERATURE:
+{source_context}
+
+Identify:
+1. What is currently KNOWN about this topic
+2. What are the GAPS in the research
+3. What research questions would help fill these gaps
+4. Suggested approaches for new research
+
+Return as JSON:
+{{
+    "known_summary": "What we currently know",
+    "gaps": [
+        {{
+            "area": "Name of the gap area",
+            "description": "What is missing",
+            "research_question": "A specific question to investigate"
+        }}
+    ],
+    "suggested_approaches": ["Research methods that could help"]
+}}"""
+    
+    result = await gemini._generate_json(prompt)
+    
+    if not result:
+        return {
+            "type": "gap_analysis",
+            "known_summary": "Limited information available for analysis",
+            "gaps": [{"area": "General", "description": "Unable to analyze gaps", "research_question": "What evidence exists?"}],
+            "suggested_approaches": ["Literature review", "Expert consultation"]
+        }
+    
+    return {
+        "type": "gap_analysis",
+        "known_summary": result.get("known_summary", ""),
+        "gaps": result.get("gaps", []),
+        "suggested_approaches": result.get("suggested_approaches", [])
+    }
+
+
+async def handle_explanation(query: str, sources) -> dict:
+    """Provide step-by-step explanation of a topic or claim."""
+    prompt = f"""Explain the following step-by-step:
+
+TOPIC/CLAIM: {query}
+
+Break this down into clear, logical steps that explain the reasoning or process.
+For each step, provide a title and clear explanation.
+
+Return as JSON:
+{{
+    "steps": [
+        {{
+            "title": "Step name",
+            "content": "Detailed explanation"
+        }}
+    ],
+    "conclusion": "Final summary"
+}}"""
+    
+    result = await gemini._generate_json(prompt)
+    
+    if not result:
+        return {
+            "type": "explanation",
+            "steps": [{"title": "Analysis", "content": "Unable to generate explanation. Please try again."}],
+            "conclusion": "Please try rephrasing your question."
+        }
+    
+    return {
+        "type": "explanation",
+        "steps": result.get("steps", []),
+        "conclusion": result.get("conclusion", "")
+    }
+
+
+async def handle_direct_verification(query: str) -> dict:
+    """
+    Analyze a claim using the ClaimAnalyzer.
+    
+    Uses type-specific analysis with iterative self-critique.
+    """
+    result = await claim_analyzer.analyze(query)
+    
+    return {
+        "type": "audit_result",
+        "success": result.verdict == "verified",
+        "confidence": result.confidence,
+        "content": result.summary,
+        "evidence": result.key_points,
+        "knowledge_gaps": [
+            {"description": u, "research_question": "What evidence would clarify this?"}
+            for u in result.uncertainties
+        ],
+        "thinking_process": result.thinking_process,
+        "thinking_steps": result.thinking_steps,
+        "claim_type": result.claim_type.value
+    }
+
+
+# ========================================
+# Routes
+# ========================================
+
+@app.route("/")
+def index():
+    """Main chat interface."""
+    return render_template("index.html")
+
+
+@app.route("/api/health")
+def health():
+    """Health check endpoint."""
+    return jsonify({
+        "status": "ok",
+        "gemini_available": gemini.is_available,
+        "rag_available": rag_system.is_available,
+        "database": "connected"
+    })
+
+
+@app.route("/api/chat", methods=["POST"])
+def chat():
+    """
+    Main chat endpoint for processing user queries.
+    
+    Accepts a query and returns the E-S audit result in natural language.
+    """
+    try:
+        data = request.get_json()
+        
+        if not data or "message" not in data:
+            return jsonify({
+                "error": "No message provided",
+                "type": "error"
+            }), 400
+        
+        message = data["message"]
+        context = data.get("context", {})
+        
+        # Check if this is a simple greeting
+        if is_greeting(message):
+            return jsonify({
+                "type": "assistant",
+                "content": get_greeting_response(),
+                "needs_input": True
+            })
+        
+        # Check for API availability
+        if not gemini.is_available:
+            return jsonify({
+                "type": "assistant",
+                "content": "I'm not fully configured yet. Please add a Gemini API key to the .env file to enable the analysis features.",
+                "needs_input": True,
+                "setup_required": True
+            })
+        
+        # Detect mode from message prefix
+        mode = "verify"  # default
+        clean_message = message
+        
+        if message.startswith("[VERIFY] "):
+            mode = "verify"
+            clean_message = message[9:]
+        elif message.startswith("[PREMISES] "):
+            mode = "premises"
+            clean_message = message[11:]
+        elif message.startswith("[GAPS] "):
+            mode = "gaps"
+            clean_message = message[7:]
+        elif message.startswith("[EXPLAIN] "):
+            mode = "explain"
+            clean_message = message[10:]
+        
+        # Search for relevant academic sources
+        sources = run_async(academic_searcher.search(clean_message, limit_per_source=3))
+        
+        # Route based on mode
+        if mode == "premises":
+            response = run_async(handle_premise_analysis(clean_message, sources))
+        elif mode == "gaps":
+            response = run_async(handle_gap_analysis(clean_message, sources))
+        elif mode == "explain":
+            response = run_async(handle_explanation(clean_message, sources))
+        else:
+            # Verify mode - use direct verification if no sources available
+            if not sources or len(sources) == 0:
+                # Fallback to direct Gemini verification
+                response = run_async(handle_direct_verification(clean_message))
+            else:
+                # Full E-S audit with sources
+                audit_request = AuditRequest(
+                    query=clean_message,
+                    entity_description=context.get("entity"),
+                    domain_hint=context.get("domain"),
+                    horizon=context.get("horizon"),
+                    additional_context=context.get("additional")
+                )
+                result = run_async(audit_engine.run_audit(audit_request, sources))
+                db.save_audit(result)
+                response = format_audit_response(result)
+        
+        return jsonify(response)
+        
+    except Exception as e:
+        logger.error(f"Chat error: {e}", exc_info=True)
+        return jsonify({
+            "type": "error",
+            "content": "I encountered an error while processing your request. Please try again.",
+            "error_details": str(e) if settings.flask_debug else None
+        }), 500
+
+
+@app.route("/api/upload", methods=["POST"])
+def upload_pdf():
+    """
+    Upload a PDF document to the knowledge base.
+    """
+    try:
+        if "file" not in request.files:
+            return jsonify({"error": "No file provided"}), 400
+        
+        file = request.files["file"]
+        
+        if file.filename == "":
+            return jsonify({"error": "No file selected"}), 400
+        
+        if not file.filename.lower().endswith(".pdf"):
+            return jsonify({"error": "Only PDF files are supported"}), 400
+        
+        # Save the file
+        filename = secure_filename(file.filename)
+        upload_path = pdf_processor.upload_dir / filename
+        file.save(str(upload_path))
+        
+        # Process the PDF
+        source = run_async(pdf_processor.process_pdf(str(upload_path)))
+        
+        if source and hasattr(source, "_full_text"):
+            # Add to RAG system
+            rag_system.add_source(source, source._full_text)
+            
+            return jsonify({
+                "success": True,
+                "message": f"Document '{source.title}' has been added to the knowledge base.",
+                "source_id": source.id
+            })
+        else:
+            return jsonify({
+                "error": "Could not extract text from PDF"
+            }), 400
+            
+    except Exception as e:
+        logger.error(f"Upload error: {e}", exc_info=True)
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/history")
+def get_history():
+    """Get recent audit history."""
+    try:
+        limit = request.args.get("limit", 10, type=int)
+        audits = db.get_recent_audits(limit)
+        return jsonify({"audits": audits})
+    except Exception as e:
+        logger.error(f"History error: {e}")
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/stats")
+def get_stats():
+    """Get system statistics."""
+    try:
+        stats = db.get_statistics()
+        return jsonify(stats)
+    except Exception as e:
+        logger.error(f"Stats error: {e}")
+        return jsonify({"error": str(e)}), 500
+
+
+# ========================================
+# Helper Functions
+# ========================================
+
+def is_greeting(message: str) -> bool:
+    """Check if the message is a simple greeting."""
+    greetings = ["hello", "hi", "hey", "good morning", "good afternoon", 
+                 "good evening", "what's up", "sup", "howdy"]
+    return message.lower().strip() in greetings
+
+
+def get_greeting_response() -> str:
+    """Get a friendly greeting response."""
+    return """Hello! I'm here to help you analyze questions using rigorous logical verification.
+
+You can ask me complex questions about any domain, and I'll:
+• Search academic literature for relevant evidence
+• Identify governing laws and conditions
+• Assess stability over your specified timeframe
+• Provide a verified conclusion with supporting evidence
+
+**Examples of what you can ask:**
+- "Will this medication remain effective for treating depression over 6 months?"
+- "Can we expect this business model to remain viable for 5 years?"
+- "Will this engineering design maintain safety margins for the product lifecycle?"
+
+Upload relevant PDFs to improve my analysis, or just ask your question!"""
+
+
+def format_audit_response(result: AuditResult) -> dict:
+    """Format an audit result for the chat interface."""
+    response = {
+        "type": "audit_result",
+        "success": result.success,
+        "content": result.conclusion,
+        "audit_id": result.id,
+        "confidence": round(result.overall_confidence * 100),
+        "needs_review": result.needs_human_review
+    }
+    
+    # Add reasoning if available
+    if result.reasoning_summary:
+        response["reasoning"] = result.reasoning_summary
+    
+    # Add key evidence
+    if result.key_evidence:
+        response["evidence"] = result.key_evidence
+    
+    # Add counter-examples if any
+    if result.counter_examples:
+        response["risks"] = [
+            {
+                "description": ce.description,
+                "impact": ce.impact
+            }
+            for ce in result.counter_examples[:3]
+        ]
+    
+    # Add failure details if failed
+    if not result.success and result.failure_code:
+        response["failure_reason"] = get_failure_explanation(result.failure_code.value)
+    
+    # Analyze gaps in theory/literature
+    gaps = gap_analyzer.analyze_audit(result)
+    if gaps:
+        response["knowledge_gaps"] = [
+            {
+                "type": g.gap_type.value.replace("_", " ").title(),
+                "description": g.description,
+                "research_question": g.research_question,
+                "severity": g.severity
+            }
+            for g in gaps[:5]  # Top 5 gaps
+        ]
+    
+    # Check if we need more information
+    if result.needs_human_review:
+        response["needs_input"] = True
+        response["clarification_needed"] = result.human_review_reasons
+    
+    return response
+
+
+def get_failure_explanation(failure_code: str) -> str:
+    """Get a user-friendly explanation for a failure code."""
+    explanations = {
+        "instantiation_failure": 
+            "I couldn't confirm that the subject has the required characteristics "
+            "for this type of analysis.",
+        "stability_unwarranted":
+            "The stability of the subject over the specified timeframe couldn't "
+            "be verified with sufficient confidence.",
+        "conditions_failure":
+            "Some required environmental or situational conditions may not hold "
+            "during the projection period.",
+        "laws_unstable":
+            "The governing principles in this domain may change during the "
+            "specified timeframe.",
+        "insufficient_data":
+            "There isn't enough reliable information available to make this "
+            "assessment."
+    }
+    return explanations.get(failure_code, "The analysis could not be completed.")
+
+
+# ========================================
+# Main Entry Point
+# ========================================
+
+def create_app():
+    """Create and configure the Flask app."""
+    return app
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO)
+    app.run(
+        host="0.0.0.0",
+        port=5000,
+        debug=settings.flask_debug
+    )

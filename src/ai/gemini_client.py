@@ -1,0 +1,576 @@
+"""
+E-S Framework: Gemini AI Client
+
+Handles all interactions with Google's Gemini API for:
+- Entity and essence extraction
+- Law identification
+- Interference catalog building
+- Stability assessment
+- Counter-example generation
+
+Based on the E-S framework by Albaraa Mesawi.
+"""
+
+import logging
+from typing import Optional, List, Dict, Any, Tuple
+import json
+
+from ..core.models import (
+    Entity, Essence, Law, Condition, Interference,
+    Source, CounterExample, AuditRequest, AuditResult
+)
+from ..config import get_settings
+
+logger = logging.getLogger(__name__)
+
+
+# System prompt - PLAIN LANGUAGE, NO JARGON
+ES_SYSTEM_PROMPT = """You are a helpful research assistant that helps verify claims and analyze information.
+
+YOUR COMMUNICATION STYLE:
+- Use simple, everyday language that anyone can understand
+- NEVER use technical jargon or framework terminology
+- Write like you're explaining to a smart friend who isn't a specialist
+- Be clear, direct, and honest about what we know and don't know
+
+ABSOLUTELY FORBIDDEN WORDS (never use these):
+- "essence" or "essential properties"
+- "instantiation" or "instantiates"
+- "meta-stable" or "stability metrics"
+- "interference vectors" or "interference catalog"
+- "extrinsic conditions" or "intrinsic properties"
+- "nomological framework" or "governing laws"
+- "projection horizon" or "drift budget"
+- Any other academic or framework-specific jargon
+
+INSTEAD, USE PLAIN LANGUAGE:
+- Instead of "essence" → say "core characteristics" or "what makes it what it is"
+- Instead of "instantiation" → say "whether this actually is [that thing]"
+- Instead of "interference vectors" → say "things that could affect the outcome"
+- Instead of "extrinsic conditions" → say "outside factors" or "circumstances"
+- Instead of "meta-stable laws" → say "well-established principles"
+
+YOUR APPROACH:
+1. Analyze claims honestly based on available evidence
+2. Clearly state what IS supported by research vs. what is uncertain
+3. Acknowledge when you're not sure about something
+4. Never invent evidence - if you don't know, say so
+5. Be helpful and direct, not academic and stuffy
+
+REMEMBER: Your goal is to be UNDERSTOOD, not to sound smart."""
+
+
+class GeminiClient:
+    """
+    Client for Google Gemini API integration.
+    
+    Handles all AI-powered extraction and reasoning for the E-S framework.
+    """
+    
+    def __init__(self, api_key: Optional[str] = None):
+        """
+        Initialize the Gemini client.
+        
+        Args:
+            api_key: Gemini API key (falls back to settings if not provided)
+        """
+        self.settings = get_settings()
+        self.api_key = api_key or self.settings.gemini_api_key
+        self.model = None
+        
+        if self.api_key:
+            self._initialize_client()
+        else:
+            logger.warning("No Gemini API key provided. AI features will be limited.")
+    
+    def _initialize_client(self):
+        """Initialize the Gemini client with the API key."""
+        try:
+            import google.generativeai as genai
+            
+            genai.configure(api_key=self.api_key)
+            
+            # Use gemini-3-flash for better reasoning
+            # Lower temperature for factual accuracy
+            generation_config = {
+                "temperature": 0.3,
+                "top_p": 0.95,
+                "max_output_tokens": 4096
+            }
+            
+            self.model = genai.GenerativeModel(
+                model_name="gemini-3-flash-preview",
+                system_instruction=ES_SYSTEM_PROMPT,
+                generation_config=generation_config
+            )
+            logger.info("Gemini client initialized with gemini-3-flash-preview")
+        except ImportError:
+            logger.error("google-generativeai package not installed")
+            self.model = None
+        except Exception as e:
+            logger.error(f"Failed to initialize Gemini client: {e}")
+            self.model = None
+    
+    @property
+    def is_available(self) -> bool:
+        """Check if the Gemini client is available."""
+        return self.model is not None
+    
+    async def _generate(self, prompt: str) -> Optional[str]:
+        """Generate a response from Gemini."""
+        if not self.is_available:
+            logger.warning("Gemini client not available")
+            return None
+        
+        try:
+            response = self.model.generate_content(prompt)
+            return response.text
+        except Exception as e:
+            logger.error(f"Gemini generation failed: {e}")
+            return None
+    
+    async def _generate_json(self, prompt: str) -> Optional[Dict[str, Any]]:
+        """Generate a JSON response from Gemini."""
+        full_prompt = f"""{prompt}
+
+IMPORTANT: Respond with valid JSON only. No markdown, no explanations outside the JSON."""
+        
+        response = await self._generate(full_prompt)
+        if not response:
+            return None
+        
+        try:
+            # Try to extract JSON from the response
+            response = response.strip()
+            if response.startswith("```json"):
+                response = response[7:]
+            if response.startswith("```"):
+                response = response[3:]
+            if response.endswith("```"):
+                response = response[:-3]
+            return json.loads(response.strip())
+        except json.JSONDecodeError as e:
+            logger.error(f"Failed to parse JSON response: {e}")
+            logger.debug(f"Raw response: {response}")
+            return None
+    
+    # ========================================
+    # Entity and Essence Extraction
+    # ========================================
+    
+    async def extract_entity_and_essence(
+        self,
+        request: AuditRequest,
+        sources: List[Source]
+    ) -> Tuple[Entity, Optional[Essence]]:
+        """
+        Extract the entity and its essence from the request.
+        
+        Returns:
+            Tuple of (Entity, Essence) - essence may be None if undeterminable
+        """
+        source_context = self._format_sources(sources)
+        
+        prompt = f"""Analyze this query and identify the entity and its essential properties.
+
+QUERY: {request.query}
+ENTITY DESCRIPTION: {request.entity_description or 'Not provided'}
+DOMAIN HINT: {request.domain_hint or 'Not specified'}
+ADDITIONAL CONTEXT: {request.additional_context or 'None'}
+
+AVAILABLE SOURCES:
+{source_context}
+
+Extract the following as JSON:
+{{
+    "entity": {{
+        "description": "Clear description of the entity being analyzed",
+        "kind": "The kind/category this entity belongs to",
+        "current_state": {{"key properties": "values"}}
+    }},
+    "essence": {{
+        "kind_name": "Name of the kind",
+        "essential_properties": ["list", "of", "essential", "properties"],
+        "indicator_function": "How we would measure/observe these properties",
+        "acceptance_region_description": "What range of values indicates the entity is of this kind"
+    }},
+    "confidence": 0.0 to 1.0
+}}
+
+If you cannot determine the essence with reasonable confidence, set essence to null."""
+        
+        result = await self._generate_json(prompt)
+        
+        if not result:
+            return Entity(description=request.entity_description or request.query), None
+        
+        entity = Entity(
+            description=result.get("entity", {}).get("description", ""),
+            kind=result.get("entity", {}).get("kind"),
+            current_state=result.get("entity", {}).get("current_state")
+        )
+        
+        essence_data = result.get("essence")
+        if essence_data and result.get("confidence", 0) >= self.settings.confidence_threshold:
+            essence = Essence(
+                kind_name=essence_data.get("kind_name", "Unknown"),
+                essential_properties=essence_data.get("essential_properties", []),
+                indicator_function=essence_data.get("indicator_function"),
+                acceptance_region_description=essence_data.get("acceptance_region_description")
+            )
+        else:
+            essence = None
+        
+        return entity, essence
+    
+    # ========================================
+    # Law Extraction
+    # ========================================
+    
+    async def extract_laws(
+        self,
+        entity: Entity,
+        sources: List[Source]
+    ) -> List[Law]:
+        """
+        Extract relevant governing laws from sources.
+        """
+        source_context = self._format_sources(sources)
+        
+        prompt = f"""Identify the governing laws relevant to this entity.
+
+ENTITY: {entity.description}
+KIND: {entity.kind or 'Unspecified'}
+
+AVAILABLE SOURCES:
+{source_context}
+
+For each law, provide:
+- A clear statement of the law
+- The domain it applies to
+- Whether it contradicts any other identified laws
+- Your confidence in this law
+
+Respond as JSON:
+{{
+    "laws": [
+        {{
+            "statement": "Clear statement of the law/principle",
+            "domain": "physics/biology/psychology/economics/etc",
+            "meta_stable": true/false (will this law hold over projection period?),
+            "confidence": 0.0 to 1.0,
+            "source_reference": "Which source this comes from"
+        }}
+    ],
+    "contradictions_found": ["list of any contradictions between laws"]
+}}
+
+Only include laws you can support with the available sources. Do not invent laws."""
+        
+        result = await self._generate_json(prompt)
+        
+        if not result:
+            return []
+        
+        laws = []
+        for law_data in result.get("laws", []):
+            law = Law(
+                statement=law_data.get("statement", ""),
+                domain=law_data.get("domain", "general"),
+                meta_stable=law_data.get("meta_stable", True),
+                confidence=law_data.get("confidence", 0.5)
+            )
+            laws.append(law)
+        
+        return laws
+    
+    # ========================================
+    # Interference Catalog
+    # ========================================
+    
+    async def extract_interference_catalog(
+        self,
+        entity: Entity,
+        essence: Optional[Essence],
+        sources: List[Source]
+    ) -> List[Interference]:
+        """
+        Build the interference catalog (C_I).
+        
+        Identifies potential interference vectors that could disrupt
+        the essence's stability.
+        """
+        source_context = self._format_sources(sources)
+        essence_desc = ""
+        if essence:
+            essence_desc = f"Essential properties: {', '.join(essence.essential_properties)}"
+        
+        prompt = f"""Identify potential interferences that could disrupt this entity's stability.
+
+ENTITY: {entity.description}
+{essence_desc}
+
+AVAILABLE SOURCES:
+{source_context}
+
+An interference is any event, process, or condition that could cause the entity
+to lose its essential properties. These should be identifiable INDEPENDENTLY of
+whether they actually occur.
+
+Respond as JSON:
+{{
+    "interferences": [
+        {{
+            "description": "Clear description of the interference",
+            "magnitude_estimate": "low/medium/high impact if it occurs",
+            "probability_estimate": "rare/possible/likely",
+            "domain": "The domain this interference relates to"
+        }}
+    ]
+}}
+
+Be comprehensive but realistic. Include both common and rare interferences."""
+        
+        result = await self._generate_json(prompt)
+        
+        if not result:
+            return []
+        
+        interferences = []
+        magnitude_map = {"low": 0.3, "medium": 0.6, "high": 0.9}
+        prob_map = {"rare": 0.1, "possible": 0.4, "likely": 0.7}
+        
+        for int_data in result.get("interferences", []):
+            interference = Interference(
+                description=int_data.get("description", ""),
+                magnitude_estimate=magnitude_map.get(
+                    int_data.get("magnitude_estimate", "medium"), 0.5
+                ),
+                probability=prob_map.get(
+                    int_data.get("probability_estimate", "possible"), 0.3
+                ),
+                domain=int_data.get("domain", "general")
+            )
+            interferences.append(interference)
+        
+        return interferences
+    
+    # ========================================
+    # Stability Assessment
+    # ========================================
+    
+    async def assess_stability(
+        self,
+        entity: Entity,
+        essence: Optional[Essence],
+        interferences: List[Interference],
+        horizon: Optional[str],
+        sources: List[Source]
+    ) -> Dict[str, Any]:
+        """
+        Assess whether the entity's stability margin exceeds the drift budget.
+        """
+        source_context = self._format_sources(sources)
+        essence_desc = ""
+        if essence:
+            essence_desc = f"Essential properties: {', '.join(essence.essential_properties)}"
+        
+        interference_desc = "\n".join([
+            f"- {i.description} (magnitude: {i.magnitude_estimate}, prob: {i.probability})"
+            for i in interferences[:10]
+        ])
+        
+        prompt = f"""Assess the stability of this entity over the projection horizon.
+
+ENTITY: {entity.description}
+{essence_desc}
+PROJECTION HORIZON: {horizon or 'unspecified'}
+
+KNOWN INTERFERENCES:
+{interference_desc}
+
+AVAILABLE SOURCES:
+{source_context}
+
+Assess:
+1. MARGIN: How robust is the entity? How far is it from losing its essential properties?
+2. DRIFT BUDGET: Given the known interferences and horizon, how much total stress is expected?
+3. CERTIFICATE: Does the margin exceed the drift budget?
+
+Respond as JSON:
+{{
+    "margin_description": "Natural language description of the entity's robustness",
+    "drift_description": "Natural language description of expected stress/drift",
+    "certificate_holds": true/false/null (null if cannot determine),
+    "confidence": 0.0 to 1.0,
+    "reasoning": "Explain your assessment"
+}}"""
+        
+        result = await self._generate_json(prompt)
+        
+        return result or {
+            "margin_description": "Unable to assess",
+            "drift_description": "Unable to assess",
+            "certificate_holds": None,
+            "confidence": 0.0
+        }
+    
+    # ========================================
+    # Conditions Assessment
+    # ========================================
+    
+    async def extract_conditions(
+        self,
+        entity: Entity,
+        request: AuditRequest,
+        sources: List[Source]
+    ) -> List[Condition]:
+        """Extract relevant conditions (S_rel) for the projection."""
+        source_context = self._format_sources(sources)
+        
+        prompt = f"""Identify the relevant conditions required for this projection.
+
+ENTITY: {entity.description}
+PROJECTION: {request.query}
+HORIZON: {request.horizon or 'unspecified'}
+
+AVAILABLE SOURCES:
+{source_context}
+
+Conditions are EXTRINSIC factors (environmental, social, economic, etc.)
+that must hold for the projection to be valid.
+
+Respond as JSON:
+{{
+    "conditions": [
+        {{
+            "description": "Description of the condition",
+            "currently_met": true/false/null,
+            "projected_to_hold": true/false/null,
+            "confidence": 0.0 to 1.0
+        }}
+    ]
+}}"""
+        
+        result = await self._generate_json(prompt)
+        
+        if not result:
+            return []
+        
+        conditions = []
+        for cond_data in result.get("conditions", []):
+            condition = Condition(
+                description=cond_data.get("description", ""),
+                currently_met=cond_data.get("currently_met"),
+                projected_to_hold=cond_data.get("projected_to_hold"),
+                confidence=cond_data.get("confidence", 0.5)
+            )
+            conditions.append(condition)
+        
+        return conditions
+    
+    async def assess_conditions(
+        self,
+        conditions: List[Condition],
+        horizon: Optional[str],
+        sources: List[Source]
+    ) -> Dict[str, Any]:
+        """Assess whether all conditions are projected to hold."""
+        all_hold = all(c.projected_to_hold is True for c in conditions)
+        any_fail = any(c.projected_to_hold is False for c in conditions)
+        
+        if any_fail:
+            return {"all_hold": False, "confidence": 0.8}
+        elif all_hold:
+            avg_conf = sum(c.confidence for c in conditions) / len(conditions) if conditions else 0
+            return {"all_hold": True, "confidence": avg_conf}
+        else:
+            return {"all_hold": None, "confidence": 0.5}
+    
+    async def assess_laws_stability(
+        self,
+        laws: List[Law],
+        horizon: Optional[str],
+        sources: List[Source]
+    ) -> Dict[str, Any]:
+        """Assess whether laws are meta-stable over the horizon."""
+        if not laws:
+            return {"all_stable": None, "confidence": 0.0}
+        
+        all_stable = all(l.meta_stable for l in laws)
+        avg_conf = sum(l.confidence for l in laws) / len(laws)
+        
+        return {"all_stable": all_stable, "confidence": avg_conf}
+    
+    # ========================================
+    # Counter-Example Generation
+    # ========================================
+    
+    async def generate_counter_examples(
+        self,
+        result: AuditResult,
+        sources: List[Source]
+    ) -> List[CounterExample]:
+        """
+        Generate potential counter-examples and risks.
+        
+        This is the adversarial check - actively seeking ways the projection could fail.
+        """
+        source_context = self._format_sources(sources)
+        
+        prompt = f"""Identify potential counter-examples and risks to this projection.
+
+PROJECTION: {result.projection.behavior_description}
+ENTITY: {result.entity.description}
+
+The analysis has passed all verification phases. Now, critically examine:
+1. What assumptions might be wrong?
+2. What could falsify this projection?
+3. What risks or limitations should be noted?
+
+Respond as JSON:
+{{
+    "counter_examples": [
+        {{
+            "description": "What could go wrong",
+            "impact": "Consequence if this occurs",
+            "probability_estimate": "How likely is this (rare/possible/likely)"
+        }}
+    ]
+}}
+
+Be thorough but realistic. Help the user understand the limitations."""
+        
+        result_data = await self._generate_json(prompt)
+        
+        if not result_data:
+            return []
+        
+        counter_examples = []
+        for ce_data in result_data.get("counter_examples", []):
+            ce = CounterExample(
+                description=ce_data.get("description", ""),
+                impact=ce_data.get("impact", ""),
+                probability_estimate=ce_data.get("probability_estimate")
+            )
+            counter_examples.append(ce)
+        
+        return counter_examples
+    
+    # ========================================
+    # Helpers
+    # ========================================
+    
+    def _format_sources(self, sources: List[Source]) -> str:
+        """Format sources for inclusion in prompts."""
+        if not sources:
+            return "No sources available."
+        
+        formatted = []
+        for i, source in enumerate(sources[:10], 1):
+            formatted.append(
+                f"{i}. {source.title} ({source.source_type})"
+                f"{f' - {source.content_snippet[:200]}...' if source.content_snippet else ''}"
+            )
+        
+        return "\n".join(formatted)

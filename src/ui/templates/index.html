@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>E-S Framework - Knowledge Verification</title>
+    <link rel="stylesheet" href="/static/css/style.css">
+</head>
+
+<body>
+    <div class="app-container">
+        <!-- Header -->
+        <header class="header">
+            <h1>E-S Framework</h1>
+            <p>Rigorous knowledge verification based on the Essentialist-Stability methodology</p>
+        </header>
+
+        <!-- Chat Messages -->
+        <div class="chat-container">
+            <div class="chat-messages" id="chat-messages">
+                <!-- Welcome -->
+                <div class="message assistant">
+                    <p><strong>What can I help you verify or analyze?</strong></p>
+
+                    <div class="mode-cards">
+                        <div class="mode-card" onclick="setMode('verify')">
+                            <span class="mode-icon">1</span>
+                            <strong>Verify a Claim</strong>
+                            <p>Check if a statement is supported by research</p>
+                        </div>
+                        <div class="mode-card" onclick="setMode('premises')">
+                            <span class="mode-icon">2</span>
+                            <strong>Analyze Premises</strong>
+                            <p>Make hidden assumptions explicit</p>
+                        </div>
+                        <div class="mode-card" onclick="setMode('gaps')">
+                            <span class="mode-icon">3</span>
+                            <strong>Find Research Gaps</strong>
+                            <p>Identify what's unknown about a topic</p>
+                        </div>
+                        <div class="mode-card" onclick="setMode('explain')">
+                            <span class="mode-icon">4</span>
+                            <strong>Explain Reasoning</strong>
+                            <p>Get step-by-step analysis of a claim</p>
+                        </div>
+                    </div>
+
+                    <p style="margin-top: 16px;"><strong>Example questions:</strong></p>
+                    <ul class="example-list">
+                        <li onclick="useExample(this)">Verify: Regular exercise improves cardiovascular health</li>
+                        <li onclick="useExample(this)">What are the hidden premises in: AI will replace most jobs by
+                            2030?</li>
+                        <li onclick="useExample(this)">What research gaps exist in understanding long COVID?</li>
+                        <li onclick="useExample(this)">Explain: Why might lithium-ion batteries degrade over time?</li>
+                    </ul>
+
+                    <p class="info-note">I search academic literature and use the E-S framework to provide rigorous,
+                        honest answers. I'll tell you what's known, what's uncertain, and what I can't verify.</p>
+                </div>
+            </div>
+
+            <!-- Input -->
+            <div class="input-area">
+                <form id="chat-form" onsubmit="sendMessage(event)">
+                    <div class="input-wrapper">
+                        <textarea id="message-input" placeholder="Ask a question or paste a claim to verify..." rows="1"
+                            onkeydown="handleKeyDown(event)"></textarea>
+                        <button type="submit" id="send-btn">Analyze</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <script src="/static/js/app.js"></script>
+</body>
+
+</html>
