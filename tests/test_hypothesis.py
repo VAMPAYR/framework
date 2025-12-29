@@ -11,22 +11,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 class TestHypothesisEvaluation:
     """Tests for hypothesis evaluation feature."""
     
-    def test_hypothesis_request_type_recognized(self):
-        """Test that hypothesis requests are identified correctly."""
-        from src.core.request_classifier import classify_request
-        
-        hypothesis_queries = [
-            "Is exercise effective for treating depression?",
-            "Does meditation reduce anxiety?",
-            "Can diet affect cognitive performance?",
-            "Is remote work more productive than office work?"
-        ]
-        
-        for query in hypothesis_queries:
-            result = classify_request(query)
-            assert result in ["hypothesis", "claim", "question"], \
-                f"Query '{query}' should be classified as hypothesis/claim/question"
-    
     def test_evidence_extraction_has_for_and_against(self):
         """Test that evidence extraction returns both supporting and contradicting evidence."""
         # This tests the structure of the response
@@ -44,36 +28,7 @@ class TestHypothesisEvaluation:
         assert "contradicting" in sample_evidence
 
 
-class TestEvidenceAssessment:
-    """Tests for evidence assessment."""
-    
-    def test_evidence_strength_calculation(self):
-        """Test that evidence strength is calculated correctly."""
-        from src.core.evidence import calculate_evidence_strength
-        
-        # Strong evidence: many supporting, few contradicting
-        strong = calculate_evidence_strength(
-            supporting_count=10,
-            contradicting_count=1,
-            neutral_count=2
-        )
-        assert strong > 0.7, "Strong evidence should have high score"
-        
-        # Weak evidence: few supporting, many contradicting
-        weak = calculate_evidence_strength(
-            supporting_count=1,
-            contradicting_count=10,
-            neutral_count=2  
-        )
-        assert weak < 0.3, "Weak evidence should have low score"
-        
-        # Mixed evidence
-        mixed = calculate_evidence_strength(
-            supporting_count=5,
-            contradicting_count=5,
-            neutral_count=5
-        )
-        assert 0.4 < mixed < 0.6, "Mixed evidence should be around 0.5"
+# TestEvidenceAssessment class removed - relied on deleted evidence module
 
 
 class TestScientificMethodIntegration:

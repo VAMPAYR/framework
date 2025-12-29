@@ -20,13 +20,14 @@ const modePrefixes = {
     verify: '[VERIFY] ',
     premises: '[PREMISES] ',
     gaps: '[GAPS] ',
-    explain: '[EXPLAIN] '
+    explain: '[EXPLAIN] ',
+    analyze: '[ANALYZE] '
 };
 
-// Auto-resize textarea
+// Auto-resize textarea (larger max for paper pasting)
 messageInput.addEventListener('input', () => {
     messageInput.style.height = 'auto';
-    messageInput.style.height = Math.min(messageInput.scrollHeight, 150) + 'px';
+    messageInput.style.height = Math.min(messageInput.scrollHeight, 400) + 'px';
 });
 
 function handleKeyDown(event) {
@@ -42,11 +43,31 @@ function setMode(mode) {
         verify: 'Enter a claim to verify...',
         premises: 'Enter a statement to analyze its hidden premises...',
         gaps: 'Enter a topic to find research gaps...',
-        explain: 'Enter something you want explained step-by-step...'
+        explain: 'Enter something you want explained step-by-step...',
+        analyze: 'Paste your paper or abstract here for full analysis...'
     };
     messageInput.placeholder = placeholders[mode] || 'Ask a question...';
     messageInput.focus();
+
+    // Expand textarea for paper analysis mode
+    if (mode === 'analyze') {
+        messageInput.rows = 8;
+    } else {
+        messageInput.rows = 3;
+    }
 }
+
+function handleModeChange(mode) {
+    setMode(mode);
+    // Update dropdown in case called programmatically
+    const select = document.getElementById('mode-select');
+    if (select && select.value !== mode) {
+        select.value = mode;
+    }
+}
+
+// Initialize with default mode
+setMode('verify');
 
 function useExample(element) {
     const text = element.textContent;
@@ -106,6 +127,8 @@ async function sendMessage(event) {
             addGapAnalysis(data);
         } else if (data.type === 'explanation') {
             addExplanation(data);
+        } else if (data.type === 'paper_analysis') {
+            addPaperAnalysis(data);
         } else if (data.type === 'error') {
             addMessage(data.content, 'assistant');
         } else {
@@ -348,6 +371,139 @@ function addExplanation(data) {
     chatMessages.appendChild(div);
     scrollToBottom();
 }
+
+function addPaperAnalysis(data) {
+    const div = document.createElement('div');
+    div.className = 'message assistant';
+
+    let html = `
+        <div class="result-card paper-analysis">
+            <div class="result-header">
+                <div class="result-status">
+                    <span class="mode-icon">[A]</span>
+                    <strong>Full Paper Analysis</strong>
+                </div>
+            </div>
+            <div class="result-body">
+                <!-- Overall Assessment -->
+                <div class="result-section">
+                    <h4>Overall Assessment</h4>
+                    <p>${escapeHtml(data.overall_assessment || 'Analysis complete.')}</p>
+                </div>
+    `;
+
+    // Key Strengths
+    if (data.key_strengths && data.key_strengths.length > 0) {
+        html += `
+            <div class="result-section">
+                <h4>Key Strengths</h4>
+                <ul class="simple-list">
+                    ${data.key_strengths.map(s => `<li>${escapeHtml(s)}</li>`).join('')}
+                </ul>
+            </div>
+        `;
+    }
+
+    // Key Concerns
+    if (data.key_concerns && data.key_concerns.length > 0) {
+        html += `
+            <div class="result-section">
+                <h4>Key Concerns</h4>
+                <ul class="simple-list muted">
+                    ${data.key_concerns.map(c => `<li>${escapeHtml(c)}</li>`).join('')}
+                </ul>
+            </div>
+        `;
+    }
+
+    // Claims Analysis
+    if (data.claims && data.claims.length > 0) {
+        html += `
+            <details class="thinking-details">
+                <summary>Claims Analysis (${data.claims.length} claims found)</summary>
+                <div class="claims-list">
+                    ${data.claims.map(c => `
+                        <div class="claim-item ${c.evidence_quality}">
+                            <strong>${escapeHtml(c.statement)}</strong>
+                            <p>Evidence: ${escapeHtml(c.evidence_provided || 'None cited')}</p>
+                            <span class="claim-quality">Quality: ${c.evidence_quality}${c.is_overstated ? ' (overstated)' : ''}</span>
+                        </div>
+                    `).join('')}
+                </div>
+            </details>
+        `;
+    }
+
+    // Premises
+    if (data.premises) {
+        const totalPremises = data.premises.total || 0;
+        const questionable = data.premises.questionable_count || 0;
+        html += `
+            <details class="thinking-details">
+                <summary>Premises Analysis (${totalPremises} found, ${questionable} questionable)</summary>
+                <div class="premises-breakdown">
+        `;
+        if (data.premises.explicit && data.premises.explicit.length > 0) {
+            html += `<h5>Explicit Premises</h5><ul>${data.premises.explicit.map(p => `<li>${escapeHtml(p.content)}</li>`).join('')}</ul>`;
+        }
+        if (data.premises.hidden && data.premises.hidden.length > 0) {
+            html += `<h5>Hidden Premises</h5><ul>${data.premises.hidden.map(p => `<li>${escapeHtml(p.content)}</li>`).join('')}</ul>`;
+        }
+        if (data.premises.theoretical && data.premises.theoretical.length > 0) {
+            html += `<h5>Theoretical Premises</h5><ul>${data.premises.theoretical.map(p => `<li>${escapeHtml(p.content)}</li>`).join('')}</ul>`;
+        }
+        html += `</div></details>`;
+    }
+
+    // Gaps
+    if (data.gaps && data.gaps.length > 0) {
+        html += `
+            <details class="thinking-details">
+                <summary>Research Gaps (${data.gaps.length} found)</summary>
+                <div class="limitations-list">
+                    ${data.gaps.map(g => `
+                        <div class="limitation-item ${g.severity}">
+                            <strong>${escapeHtml(g.area)}</strong> <span class="severity">(${g.severity})</span>
+                            <p>${escapeHtml(g.description)}</p>
+                        </div>
+                    `).join('')}
+                </div>
+            </details>
+        `;
+    }
+
+    // Methodology
+    if (data.methodology) {
+        html += `
+            <details class="thinking-details">
+                <summary>Methodology Assessment (${data.methodology.overall_rigor})</summary>
+                <div class="methodology-info">
+                    <p><strong>Design:</strong> ${escapeHtml(data.methodology.design_type)}</p>
+                    <p><strong>Sample:</strong> ${escapeHtml(data.methodology.sample_adequacy)}</p>
+                    <p><strong>Reproducibility:</strong> ${data.methodology.reproducibility}</p>
+                </div>
+            </details>
+        `;
+    }
+
+    // Recommendations
+    if (data.recommendations && data.recommendations.length > 0) {
+        html += `
+            <div class="result-section">
+                <h4>Recommendations</h4>
+                <ul class="simple-list">
+                    ${data.recommendations.map(r => `<li>${escapeHtml(r)}</li>`).join('')}
+                </ul>
+            </div>
+        `;
+    }
+
+    html += '</div></div>';
+    div.innerHTML = html;
+    chatMessages.appendChild(div);
+    scrollToBottom();
+}
+
 
 // Translate internal jargon to plain language
 function translateGap(text) {

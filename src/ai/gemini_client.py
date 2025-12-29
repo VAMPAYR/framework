@@ -90,7 +90,7 @@ class GeminiClient:
             
             genai.configure(api_key=self.api_key)
             
-            # Use gemini-3-flash for better reasoning
+            # Use gemini-2.0-flash for better reasoning
             # Lower temperature for factual accuracy
             generation_config = {
                 "temperature": 0.3,
@@ -99,17 +99,43 @@ class GeminiClient:
             }
             
             self.model = genai.GenerativeModel(
-                model_name="gemini-3-flash-preview",
+                model_name="gemini-2.0-flash",
                 system_instruction=ES_SYSTEM_PROMPT,
                 generation_config=generation_config
             )
-            logger.info("Gemini client initialized with gemini-3-flash-preview")
+            
+            # Try to create a search-grounded model for claim verification
+            # This uses Google Search to verify against current literature
+            # Falls back to regular model if not supported
+            self.grounded_model = None
+            try:
+                from google.generativeai.types import Tool
+                # Try the google_search tool syntax for newer API versions
+                self.search_tool = Tool(google_search={})
+                self.grounded_model = genai.GenerativeModel(
+                    model_name="gemini-2.0-flash",
+                    system_instruction=ES_SYSTEM_PROMPT,
+                    generation_config=generation_config,
+                    tools=[self.search_tool]
+                )
+                logger.info("Gemini client initialized with search grounding enabled")
+            except (TypeError, AttributeError) as e:
+                # google_search not supported in this version - that's okay
+                logger.info(f"Search grounding not available (requires newer google-generativeai): {e}")
+                self.grounded_model = None
+            except Exception as e:
+                logger.warning(f"Could not initialize search grounding: {e}")
+                self.grounded_model = None
+            
+            logger.info("Gemini client initialized with gemini-2.0-flash")
         except ImportError:
             logger.error("google-generativeai package not installed")
             self.model = None
+            self.grounded_model = None
         except Exception as e:
             logger.error(f"Failed to initialize Gemini client: {e}")
             self.model = None
+            self.grounded_model = None
     
     @property
     def is_available(self) -> bool:
@@ -153,6 +179,78 @@ IMPORTANT: Respond with valid JSON only. No markdown, no explanations outside th
             logger.error(f"Failed to parse JSON response: {e}")
             logger.debug(f"Raw response: {response}")
             return None
+    
+    async def verify_with_search(self, claim: str) -> Dict[str, Any]:
+        """
+        Verify a claim using Google Search grounding.
+        
+        Uses live Google Search to check claims against current literature.
+        Returns verification result with sources.
+        
+        Args:
+            claim: The claim to verify
+            
+        Returns:
+            Dict with verdict, confidence, sources, and explanation
+        """
+        if not self.grounded_model:
+            logger.warning("Grounded model not available, falling back to regular model")
+            return await self._generate_json(f"""
+Verify this claim based on your knowledge:
+
+CLAIM: {claim}
+
+Return as JSON:
+{{
+    "verdict": "supported" or "partially_supported" or "not_supported" or "uncertain",
+    "confidence": 0-100,
+    "explanation": "Why you reached this conclusion",
+    "sources": [],
+    "note": "Unable to search current literature - based on training data only"
+}}
+""")
+        
+        prompt = f"""Verify this claim using current scientific literature and reliable sources:
+
+CLAIM: {claim}
+
+Search for evidence that supports OR contradicts this claim.
+Be thorough and cite specific sources.
+
+Return your assessment as JSON:
+{{
+    "verdict": "supported" or "partially_supported" or "not_supported" or "uncertain",
+    "confidence": 0-100,
+    "explanation": "Detailed explanation of findings",
+    "supporting_evidence": ["list of evidence that supports the claim"],
+    "contradicting_evidence": ["list of evidence that contradicts the claim"],
+    "sources": ["list of sources found"],
+    "key_finding": "One sentence summary of what the literature says"
+}}
+
+IMPORTANT: Respond with valid JSON only."""
+
+        try:
+            response = self.grounded_model.generate_content(prompt)
+            result_text = response.text.strip()
+            
+            # Parse JSON from response
+            if result_text.startswith("```json"):
+                result_text = result_text[7:]
+            if result_text.startswith("```"):
+                result_text = result_text[3:]
+            if result_text.endswith("```"):
+                result_text = result_text[:-3]
+            
+            return json.loads(result_text.strip())
+        except Exception as e:
+            logger.error(f"Search-grounded verification failed: {e}")
+            return {
+                "verdict": "uncertain",
+                "confidence": 0,
+                "explanation": f"Verification failed: {str(e)}",
+                "sources": []
+            }
     
     # ========================================
     # Entity and Essence Extraction

@@ -22,29 +22,7 @@
                 <!-- Welcome -->
                 <div class="message assistant">
                     <p><strong>What can I help you verify or analyze?</strong></p>
-
-                    <div class="mode-cards">
-                        <div class="mode-card" onclick="setMode('verify')">
-                            <span class="mode-icon">1</span>
-                            <strong>Verify a Claim</strong>
-                            <p>Check if a statement is supported by research</p>
-                        </div>
-                        <div class="mode-card" onclick="setMode('premises')">
-                            <span class="mode-icon">2</span>
-                            <strong>Analyze Premises</strong>
-                            <p>Make hidden assumptions explicit</p>
-                        </div>
-                        <div class="mode-card" onclick="setMode('gaps')">
-                            <span class="mode-icon">3</span>
-                            <strong>Find Research Gaps</strong>
-                            <p>Identify what's unknown about a topic</p>
-                        </div>
-                        <div class="mode-card" onclick="setMode('explain')">
-                            <span class="mode-icon">4</span>
-                            <strong>Explain Reasoning</strong>
-                            <p>Get step-by-step analysis of a claim</p>
-                        </div>
-                    </div>
+                    <p>Select an analysis mode above the input, then paste your content.</p>
 
                     <p style="margin-top: 16px;"><strong>Example questions:</strong></p>
                     <ul class="example-list">
@@ -55,16 +33,26 @@
                         <li onclick="useExample(this)">Explain: Why might lithium-ion batteries degrade over time?</li>
                     </ul>
 
-                    <p class="info-note">I search academic literature and use the E-S framework to provide rigorous,
+                    <p class="info-note">I use the E-S framework to provide rigorous,
                         honest answers. I'll tell you what's known, what's uncertain, and what I can't verify.</p>
                 </div>
             </div>
 
             <!-- Input -->
             <div class="input-area">
+                <div class="mode-selector">
+                    <label for="mode-select">Mode:</label>
+                    <select id="mode-select" onchange="handleModeChange(this.value)">
+                        <option value="verify">Verify Claim</option>
+                        <option value="premises">Analyze Premises</option>
+                        <option value="gaps">Find Gaps</option>
+                        <option value="explain">Explain</option>
+                        <option value="analyze">Full Paper Analysis</option>
+                    </select>
+                </div>
                 <form id="chat-form" onsubmit="sendMessage(event)">
                     <div class="input-wrapper">
-                        <textarea id="message-input" placeholder="Ask a question or paste a claim to verify..." rows="1"
+                        <textarea id="message-input" placeholder="Enter a claim to verify..." rows="3"
                             onkeydown="handleKeyDown(event)"></textarea>
                         <button type="submit" id="send-btn">Analyze</button>
                     </div>

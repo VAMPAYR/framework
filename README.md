@@ -1,16 +1,21 @@
 # E-S Framework AI System
 
-A general-purpose AI system implementing the Essentialist-Stability (E-S) Projection Audit framework for rigorous knowledge verification across any domain.
+A general-purpose AI system implementing the Essentialist-Stability (E-S) Projection Audit framework for rigorous knowledge verification and paper analysis.
 
-## The Core Idea
+## Features
 
-The E-S framework addresses AI hallucinations by restructuring projections as **conditional deductions** with explicit, auditable premises:
+### Analysis Modes
+- **Verify Claim** - Check if a statement is supported by evidence
+- **Analyze Premises** - Identify explicit, hidden, and questionable assumptions
+- **Find Gaps** - Discover research gaps and limitations
+- **Explain** - Get step-by-step reasoning
+- **Full Paper Analysis** - Comprehensive analysis of premises, claims, gaps, and methodology
 
-1. **Instantiation**: Does the entity actually possess the claimed essence?
-2. **Stability**: Will the essence persist over the projection horizon?
-3. **Conditions & Laws**: Are the relevant conditions met and laws valid?
-
-If all premises are verified, the conclusion follows necessarily (Theorem 4.1). If any premise fails, the system returns a specific diagnostic failure code.
+### Security
+- Rate limiting (30 requests/min for chat, 10/hr for uploads)
+- Security headers (CSP, X-Frame-Options, HSTS)
+- Input validation (100KB max)
+- CORS restrictions in production
 
 ## Setup
 
@@ -22,49 +27,83 @@ source .venv/bin/activate  # Linux/Mac
 # Install dependencies
 pip install -r requirements.txt
 
-# Copy environment template
+# Configure environment
 copy .env.template .env
-# Edit .env with your API keys
+# Edit .env with your GEMINI_API_KEY
 ```
-
-## Configuration
-
-Set the following in `.env`:
-- `GEMINI_API_KEY`: Your Google Gemini API key
-- `SEMANTIC_SCHOLAR_API_KEY`: (Optional) For academic literature access
 
 ## Usage
 
 ```bash
 # Start the web UI
-python -m src.ui.app
+flask --app src.ui.app run --port 5000
 
-# Run from command line
-python -m src.cli query "Will this transistor function correctly for 10 years?"
+# Or with debug mode
+flask --app src.ui.app run --debug --port 5000
 ```
+
+Then open http://localhost:5000
+
+### Analyzing a Paper
+1. Select "Full Paper Analysis" from the mode dropdown
+2. Paste your paper or abstract
+3. Click Analyze
+
+The system will return:
+- Overall assessment
+- Key strengths and concerns
+- Claims with evidence quality ratings
+- Premises (explicit, hidden, theoretical)
+- Research gaps with severity
+- Methodology assessment
+- Recommendations
 
 ## Project Structure
 
 ```
 src/
-├── core/           # E-S framework logic (Algorithm 1)
-├── ai/             # Gemini integration, feedback loops
+├── core/           # E-S framework logic
+│   ├── audit_engine.py    # Main 5-phase audit
+│   ├── paper_analyzer.py  # Full paper analysis
+│   ├── claim_analyzer.py  # Claim verification
+│   ├── gap_analysis.py    # Gap detection
+│   └── models.py          # Data models
+├── ai/             # Gemini integration
+│   ├── gemini_client.py   # Google Search grounding
+│   └── academic_client.py # Academic search
 ├── documents/      # PDF processing, RAG
-├── knowledge/      # Laws database, interference catalog
+│   ├── pdf_processor.py
+│   └── rag_system.py
+├── knowledge/      # Laws database
+│   └── database.py
 └── ui/             # Web interface
+    ├── app.py      # Flask API with security
+    ├── templates/  # HTML
+    └── static/     # CSS, JS
 ```
 
-## The Algorithm
+## Configuration
 
-The system implements Algorithm 1 from the E-S framework paper:
+Set in `.env`:
+```
+GEMINI_API_KEY=your-key-here
+SECRET_KEY=generate-secure-random-string
+FLASK_ENV=production
+FLASK_DEBUG=false
+```
 
-| Phase | Name | Failure Code |
-|-------|------|--------------|
-| 1 | Instantiation Verification | `INSTANTIATION_FAILURE` |
-| 2 | Stability Audit | `STABILITY_UNWARRANTED` |
-| 3 | Conditions Verification | `CONDITIONS_FAILURE` |
-| 4 | Laws Verification | `LAWS_UNSTABLE` |
-| 5 | Deduction | Returns B(x, t⊕Δt) |
+## Security
+
+See [SECURITY.md](SECURITY.md) for:
+- Production deployment checklist
+- Security features documentation
+- Vulnerability reporting
+
+## Testing
+
+```bash
+python -m pytest tests/ -v
+```
 
 ## License
 

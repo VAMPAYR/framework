@@ -9,11 +9,12 @@ Based on the E-S framework by Albaraa Mesawi.
 import logging
 import asyncio
 from pathlib import Path
-from typing import Optional
 import os
 
-from flask import Flask, render_template, request, jsonify, session
+from flask import Flask, render_template, request, jsonify
 from flask_cors import CORS
+from flask_limiter import Limiter
+from flask_limiter.util import get_remote_address
 from werkzeug.utils import secure_filename
 
 # Import our modules
@@ -21,9 +22,8 @@ from ..config import get_settings
 from ..core.models import AuditRequest, AuditResult
 from ..core.audit_engine import ESProjectionAudit
 from ..core.gap_analysis import GapAnalyzer
-from ..core.request_classifier import classify_request
-from ..core.evidence import assess_evidence_quality, format_evidence_summary
 from ..core.claim_analyzer import ClaimAnalyzer
+from ..core.paper_analyzer import PaperAnalyzer
 from ..ai.gemini_client import GeminiClient
 from ..ai.academic_client import AcademicSearcher
 from ..documents.pdf_processor import PDFProcessor
@@ -32,14 +32,46 @@ from ..knowledge.database import Database
 
 logger = logging.getLogger(__name__)
 
+# ========================================
+# Security Configuration
+# ========================================
+
+# Maximum input sizes
+MAX_MESSAGE_LENGTH = 100000  # 100KB for paper text
+MAX_QUERY_LENGTH = 5000     # 5KB for simple queries
+
+# Allowed CORS origins (restrict in production)
+ALLOWED_ORIGINS = [
+    "http://localhost:5000",
+    "http://127.0.0.1:5000",
+    "http://localhost:8000",
+    "http://127.0.0.1:8000",
+]
+
 # Initialize Flask app
 app = Flask(__name__)
 settings = get_settings()
 
+# Security: Validate production configuration
+if settings.flask_env == "production":
+    if settings.secret_key == "change-this-in-production":
+        logger.critical("SECURITY: SECRET_KEY must be changed for production!")
+    if settings.flask_debug:
+        logger.warning("SECURITY: FLASK_DEBUG should be False in production")
+
 app.secret_key = settings.secret_key
 app.config['MAX_CONTENT_LENGTH'] = 16 * 1024 * 1024  # 16MB max file size
 
-CORS(app)
+# CORS: Restrict to allowed origins
+CORS(app, origins=ALLOWED_ORIGINS if settings.flask_env == "production" else "*")
+
+# Rate Limiting
+limiter = Limiter(
+    app=app,
+    key_func=get_remote_address,
+    default_limits=["200 per hour", "50 per minute"],
+    storage_uri="memory://",
+)
 
 # Initialize components
 db = Database()
@@ -50,6 +82,34 @@ rag_system = RAGSystem()
 gap_analyzer = GapAnalyzer()
 audit_engine = ESProjectionAudit(ai_client=gemini)
 claim_analyzer = ClaimAnalyzer(ai_client=gemini)
+paper_analyzer = PaperAnalyzer(ai_client=gemini)
+
+
+# ========================================
+# Security Middleware
+# ========================================
+
+@app.after_request
+def add_security_headers(response):
+    """Add security headers to all responses."""
+    # Prevent MIME type sniffing
+    response.headers['X-Content-Type-Options'] = 'nosniff'
+    # Prevent clickjacking
+    response.headers['X-Frame-Options'] = 'DENY'
+    # XSS protection
+    response.headers['X-XSS-Protection'] = '1; mode=block'
+    # Content Security Policy
+    response.headers['Content-Security-Policy'] = (
+        "default-src 'self'; "
+        "script-src 'self' 'unsafe-inline'; "
+        "style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data:; "
+        "font-src 'self'"
+    )
+    # HSTS in production only
+    if settings.flask_env == "production" and not settings.flask_debug:
+        response.headers['Strict-Transport-Security'] = 'max-age=31536000; includeSubDomains'
+    return response
 
 
 # ========================================
@@ -213,6 +273,84 @@ async def handle_direct_verification(query: str) -> dict:
     }
 
 
+async def handle_paper_analysis(paper_text: str) -> dict:
+    """
+    Comprehensive analysis of an academic paper.
+    
+    Analyzes premises, gaps, claims, and methodology.
+    """
+    result = await paper_analyzer.analyze_paper(paper_text)
+    
+    # Format premises for response
+    premises_data = {
+        "explicit": [{"content": p.content, "justified": p.is_justified, "concerns": p.concerns} 
+                    for p in result.premises.explicit],
+        "hidden": [{"content": p.content, "concerns": p.concerns} 
+                  for p in result.premises.hidden],
+        "theoretical": [{"content": p.content, "justified": p.is_justified, "concerns": p.concerns} 
+                       for p in result.premises.theoretical],
+        "empirical": [{"content": p.content, "justified": p.is_justified, "concerns": p.concerns} 
+                     for p in result.premises.empirical],
+        "methodological": [{"content": p.content, "justified": p.is_justified, "concerns": p.concerns} 
+                          for p in result.premises.methodological],
+        "conceptual": [{"content": p.content, "concerns": p.concerns} 
+                      for p in result.premises.conceptual],
+        "summary": result.premises.summary,
+        "total": result.premises.total_premises,
+        "questionable_count": len(result.premises.questionable_premises)
+    }
+    
+    # Format gaps for response
+    gaps_data = [
+        {
+            "area": g.area,
+            "description": g.description,
+            "severity": g.severity.value,
+            "research_question": g.research_question,
+            "how_to_address": g.how_to_address
+        }
+        for g in result.gaps
+    ]
+    
+    # Format claims for response
+    claims_data = [
+        {
+            "statement": c.statement,
+            "evidence_provided": c.evidence_provided,
+            "evidence_quality": c.evidence_quality,
+            "is_overstated": c.is_overstated,
+            "scope_concerns": c.scope_concerns,
+            "citations_needed": c.citations_needed
+        }
+        for c in result.claims
+    ]
+    
+    # Format methodology for response
+    methodology_data = None
+    if result.methodology:
+        methodology_data = {
+            "design_type": result.methodology.design_type,
+            "strengths": result.methodology.strengths,
+            "weaknesses": result.methodology.weaknesses,
+            "sample_adequacy": result.methodology.sample_adequacy,
+            "controls_present": result.methodology.controls_present,
+            "reproducibility": result.methodology.reproducibility,
+            "overall_rigor": result.methodology.overall_rigor
+        }
+    
+    return {
+        "type": "paper_analysis",
+        "premises": premises_data,
+        "gaps": gaps_data,
+        "claims": claims_data,
+        "methodology": methodology_data,
+        "overall_assessment": result.overall_assessment,
+        "key_strengths": result.key_strengths,
+        "key_concerns": result.key_concerns,
+        "recommendations": result.recommendations
+    }
+
+
 # ========================================
 # Routes
 # ========================================
@@ -235,11 +373,13 @@ def health():
 
 
 @app.route("/api/chat", methods=["POST"])
+@limiter.limit("30 per minute")
 def chat():
     """
     Main chat endpoint for processing user queries.
     
     Accepts a query and returns the E-S audit result in natural language.
+    Rate limited to 30 requests per minute.
     """
     try:
         data = request.get_json()
@@ -251,6 +391,26 @@ def chat():
             }), 400
         
         message = data["message"]
+        
+        # Security: Input length validation
+        if not isinstance(message, str):
+            return jsonify({
+                "error": "Message must be a string",
+                "type": "error"
+            }), 400
+        
+        if len(message) > MAX_MESSAGE_LENGTH:
+            return jsonify({
+                "error": f"Message too long. Maximum length is {MAX_MESSAGE_LENGTH} characters.",
+                "type": "error"
+            }), 400
+        
+        if len(message.strip()) == 0:
+            return jsonify({
+                "error": "Message cannot be empty",
+                "type": "error"
+            }), 400
+        
         context = data.get("context", {})
         
         # Check if this is a simple greeting
@@ -286,34 +446,46 @@ def chat():
         elif message.startswith("[EXPLAIN] "):
             mode = "explain"
             clean_message = message[10:]
-        
-        # Search for relevant academic sources
-        sources = run_async(academic_searcher.search(clean_message, limit_per_source=3))
+        elif message.startswith("[ANALYZE] "):
+            mode = "analyze"
+            clean_message = message[10:]
         
         # Route based on mode
-        if mode == "premises":
-            response = run_async(handle_premise_analysis(clean_message, sources))
+        if mode == "analyze":
+            # Full paper analysis - no academic search needed
+            response = run_async(handle_paper_analysis(clean_message))
+        elif mode == "premises":
+            # Enhanced premise analysis on provided text
+            response = run_async(handle_paper_analysis(clean_message))
+            # Return just premises section
+            response = {
+                "type": "premise_analysis",
+                "explicit_premises": [p["content"] for p in response.get("premises", {}).get("explicit", [])],
+                "hidden_premises": [p["content"] for p in response.get("premises", {}).get("hidden", [])],
+                "theoretical_premises": [p["content"] for p in response.get("premises", {}).get("theoretical", [])],
+                "methodological_premises": [p["content"] for p in response.get("premises", {}).get("methodological", [])],
+                "questionable_premises": [
+                    p["content"] for p in response.get("premises", {}).get("explicit", []) + 
+                    response.get("premises", {}).get("hidden", []) if p.get("concerns")
+                ],
+                "summary": response.get("premises", {}).get("summary", "")
+            }
         elif mode == "gaps":
-            response = run_async(handle_gap_analysis(clean_message, sources))
+            # Enhanced gap analysis on provided text
+            response = run_async(handle_paper_analysis(clean_message))
+            # Return just gaps section
+            response = {
+                "type": "gap_analysis",
+                "known_summary": "Analysis based on provided text",
+                "gaps": response.get("gaps", []),
+                "suggested_approaches": [g.get("how_to_address", "") for g in response.get("gaps", [])[:3]]
+            }
         elif mode == "explain":
+            sources = run_async(academic_searcher.search(clean_message, limit_per_source=3))
             response = run_async(handle_explanation(clean_message, sources))
         else:
-            # Verify mode - use direct verification if no sources available
-            if not sources or len(sources) == 0:
-                # Fallback to direct Gemini verification
-                response = run_async(handle_direct_verification(clean_message))
-            else:
-                # Full E-S audit with sources
-                audit_request = AuditRequest(
-                    query=clean_message,
-                    entity_description=context.get("entity"),
-                    domain_hint=context.get("domain"),
-                    horizon=context.get("horizon"),
-                    additional_context=context.get("additional")
-                )
-                result = run_async(audit_engine.run_audit(audit_request, sources))
-                db.save_audit(result)
-                response = format_audit_response(result)
+            # Verify mode - use direct verification
+            response = run_async(handle_direct_verification(clean_message))
         
         return jsonify(response)
         
@@ -327,9 +499,11 @@ def chat():
 
 
 @app.route("/api/upload", methods=["POST"])
+@limiter.limit("10 per hour")
 def upload_pdf():
     """
     Upload a PDF document to the knowledge base.
+    Rate limited to 10 uploads per hour.
     """
     try:
         if "file" not in request.files:
