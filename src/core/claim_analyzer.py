@@ -40,6 +40,10 @@ class AnalysisResult:
     uncertainties: List[str] = field(default_factory=list)
     thinking_process: str = ""
     thinking_steps: List[Dict[str, str]] = field(default_factory=list)
+    # New fields for enhanced response quality
+    specific_metrics: List[str] = field(default_factory=list)
+    study_quality_note: str = ""
+    phase_explanations: Dict[str, str] = field(default_factory=dict)
 
 
 # The universal E-S audit prompt - applies to ANY claim
@@ -47,56 +51,66 @@ ES_AUDIT_PROMPT = """Analyze this claim using structured reasoning. Work through
 
 CLAIM: {claim}
 
-=== PHASE 1: IDENTIFY THE SUBJECT (Perturbative Test) ===
-- What is the subject of this claim?
-- What are the CORE characteristics that define it?
-- Ask: "If I changed X, would this thing still be what it is?" 
-- The properties where the answer is "no" are the defining ones.
+=== PHASE 1: IDENTIFY THE SUBJECT ===
+- What specifically is being claimed?
+- What are the key measurable components? (e.g., specific biomarkers, metrics, outcomes)
+- Be SPECIFIC: name exact measurements when possible (e.g., "CRP levels" not just "inflammation")
 
-=== PHASE 2: CHECK THE GOVERNING PRINCIPLES (Best Explanation) ===
+=== PHASE 2: CHECK THE GOVERNING PRINCIPLES ===
 - What established scientific principles or theories explain this?
-- Do these principles provide the BEST explanation for observed patterns?
-- Have these principles been tested and confirmed across multiple contexts?
 - Is there scientific consensus, or is this still debated?
+- What TYPE of studies support this? (RCTs, meta-analyses, observational, etc.)
+- Approximately how much research exists? (e.g., "5+ RCTs", "limited case studies")
 
 === PHASE 3: STABILITY CHECK (Severe Testing) ===
-- How robust is this claim under stress?
-- What has been tested that could have broken this claim but didn't?
+- How robust is this claim across different populations and conditions?
+- What sample sizes have been studied? (give ranges like "n=50-500")
 - What HASN'T been tested that might reveal problems?
-- Are there known edge cases or exceptions?
+- Are there known exceptions or contradicting findings?
 
 === PHASE 4: CONDITIONS & INTERFERENCE ===
-- What external factors need to hold for this claim to be valid?
-- What could disrupt or change the outcome?
-- Have we identified all the things that could go wrong?
-- What are we assuming stays constant?
+- What specific factors could change the outcome?
+- What dosages, durations, or conditions were tested?
+- What populations might respond differently?
+- What confounders could explain the results?
 
 === PHASE 5: CONCLUSION ===
-Given phases 1-4:
-- If all phases pass → claim is verified
-- If some phases fail → identify which ones and why
-- If we lack information → be honest about uncertainty
+Given phases 1-4, reach a verdict and be SPECIFIC about:
+- Exactly WHAT has been shown (not generalizations)
+- In WHOM it has been tested
+- Under WHAT conditions
+- What remains UNKNOWN
 
 Now synthesize into JSON:
 {{
     "verdict": "verified" or "partially_verified" or "needs_more_research",
     "confidence": 0-100,
-    "summary": "Plain language summary of what we actually know",
-    "key_points": ["specific things that ARE well-supported by evidence"],
-    "uncertainties": ["specific things we're NOT sure about or haven't tested"],
+    "summary": "Plain language summary - be specific about what we actually know",
+    "key_points": ["specific findings with details like sample sizes or effect magnitudes"],
+    "uncertainties": ["specific unknowns relevant to THIS claim, not generic statements"],
+    "specific_metrics": ["list exact biomarkers, measurements, or outcomes mentioned (e.g., CRP, IL-6, HDRS score)"],
+    "study_quality_note": "Brief description of evidence strength (e.g., '3 meta-analyses, 12 RCTs with n=50-2000')",
+    "phase_explanations": {{
+        "definition": "What we're measuring and why it matters - 1-2 sentences",
+        "evidence": "What the research shows and how strong it is - 1-2 sentences", 
+        "testing": "How well this has been tested and what gaps exist - 1-2 sentences",
+        "factors": "What could affect results and what we're assuming - 1-2 sentences"
+    }},
     "phase_results": {{
         "subject_defined": "clear" or "unclear" or "debated",
         "principles_established": "strong consensus" or "some evidence" or "weak/debated",
         "stability_tested": "well-tested" or "limited testing" or "untested",
         "interferences_cataloged": "comprehensive" or "partial" or "incomplete"
     }},
-    "reasoning": "How you reached this conclusion, citing which phases passed or failed"
+    "reasoning": "How you reached this conclusion, citing specific evidence"
 }}
 
 CRITICAL RULES:
+- Be SPECIFIC: Use actual numbers, study types, and measurement names
+- Avoid generic phrases like "individual variation" or "more research needed" without context
+- If you don't know specific details, say "could not identify specific [X]" rather than making it up
 - Use simple, everyday language a non-expert would understand
 - Never use academic jargon (no "essence", "instantiation", "nomological", etc.)
-- Be honest: if something hasn't been well-tested, say so
 - Only claim "verified" with high confidence if there's STRONG consensus AND severe testing"""
 
 
@@ -171,20 +185,24 @@ Reply with just the category name."""
         
         # Extract phase results for thinking steps
         phase_results = result.get("phase_results", {})
-        thinking_steps = []
+        phase_explanations = result.get("phase_explanations", {})
         
-        if phase_results:
-            phases = [
-                ("Subject Definition", phase_results.get("subject_defined", "unclear")),
-                ("Scientific Principles", phase_results.get("principles_established", "unknown")),
-                ("Stability (Severe Testing)", phase_results.get("stability_tested", "untested")),
-                ("Interference Catalog", phase_results.get("interferences_cataloged", "incomplete"))
-            ]
-            for name, status in phases:
-                thinking_steps.append({
-                    "title": name,
-                    "content": str(status)
-                })
+        # Build thinking steps with explanations
+        thinking_steps = []
+        phase_mapping = [
+            ("definition", "What We're Analyzing", phase_results.get("subject_defined", "unclear")),
+            ("evidence", "Scientific Evidence", phase_results.get("principles_established", "unknown")),
+            ("testing", "How Well-Tested", phase_results.get("stability_tested", "untested")),
+            ("factors", "Influencing Factors", phase_results.get("interferences_cataloged", "incomplete"))
+        ]
+        
+        for key, title, status in phase_mapping:
+            explanation = phase_explanations.get(key, "")
+            thinking_steps.append({
+                "title": title,
+                "status": str(status),
+                "content": explanation if explanation else f"Status: {status}"
+            })
         
         return AnalysisResult(
             claim_type=claim_type,
@@ -194,5 +212,8 @@ Reply with just the category name."""
             key_points=result.get("key_points", []),
             uncertainties=result.get("uncertainties", []),
             thinking_process=result.get("reasoning", ""),
-            thinking_steps=thinking_steps
+            thinking_steps=thinking_steps,
+            specific_metrics=result.get("specific_metrics", []),
+            study_quality_note=result.get("study_quality_note", ""),
+            phase_explanations=phase_explanations
         )

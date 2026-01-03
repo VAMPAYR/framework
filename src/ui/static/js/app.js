@@ -8,6 +8,236 @@
  * - explain: Step-by-step reasoning
  */
 
+// ========================================
+// Theme Toggle
+// ========================================
+function initTheme() {
+    const savedTheme = localStorage.getItem('theme');
+    const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+
+    if (savedTheme === 'dark' || (!savedTheme && prefersDark)) {
+        document.body.classList.add('dark');
+        updateThemeUI(true);
+    }
+}
+
+function toggleTheme() {
+    const isDark = document.body.classList.toggle('dark');
+    localStorage.setItem('theme', isDark ? 'dark' : 'light');
+    updateThemeUI(isDark);
+}
+
+function updateThemeUI(isDark) {
+    const sunIcon = document.getElementById('sun-icon');
+    const moonIcon = document.getElementById('moon-icon');
+
+    if (sunIcon && moonIcon) {
+        sunIcon.style.display = isDark ? 'none' : 'block';
+        moonIcon.style.display = isDark ? 'block' : 'none';
+    }
+}
+
+// Initialize theme on page load
+initTheme();
+
+// ========================================
+// Sidebar Toggle
+// ========================================
+function toggleSidebar() {
+    const sidebar = document.getElementById('sidebar');
+    sidebar.classList.toggle('open');
+}
+
+// ========================================
+// History
+// ========================================
+// Session-scoped documents (cleared on page refresh)
+let uploadedDocuments = [];
+let sessionId = sessionStorage.getItem('sessionId') || generateSessionId();
+sessionStorage.setItem('sessionId', sessionId);
+
+function generateSessionId() {
+    return 'session_' + Date.now() + '_' + Math.random().toString(36).substr(2, 9);
+}
+
+async function loadHistory() {
+    const historyList = document.getElementById('history-list');
+    if (!historyList) return;
+
+    try {
+        const response = await fetch('/api/history?limit=15');
+        const data = await response.json();
+
+        if (data.audits && data.audits.length > 0) {
+            historyList.innerHTML = data.audits.map(audit => `
+                <div class="history-item" data-id="${audit.id}">
+                    <div class="history-item-content" onclick="showHistoryItem('${audit.id}')">
+                        <div class="history-item-query">${escapeHtml(audit.query || 'Untitled')}</div>
+                        <div class="history-item-meta">
+                            <span class="history-item-status ${audit.success ? '' : 'failed'}">
+                                ${audit.success ? 'Verified' : 'Unverified'}
+                            </span>
+                            <span>${formatDate(audit.created_at)}</span>
+                        </div>
+                    </div>
+                    <button class="history-delete-btn" onclick="deleteHistoryItem(event, '${audit.id}')" title="Delete">×</button>
+                </div>
+            `).join('');
+        } else {
+            historyList.innerHTML = '<div class="empty-state">No history yet</div>';
+        }
+    } catch (error) {
+        historyList.innerHTML = '<div class="empty-state">Could not load history</div>';
+    }
+}
+
+async function showHistoryItem(auditId) {
+    try {
+        const response = await fetch(`/api/history/${auditId}`);
+        const data = await response.json();
+
+        if (data.error) {
+            addMessage('Could not load this analysis.', 'assistant');
+            return;
+        }
+
+        // Close sidebar on mobile
+        const sidebar = document.getElementById('sidebar');
+        if (sidebar && window.innerWidth < 1024) {
+            sidebar.classList.remove('open');
+        }
+
+        // Display the query as user message
+        if (data.query) {
+            addMessage(data.query, 'user');
+        }
+
+        // Display the result
+        addResult(data);
+
+    } catch (error) {
+        console.error('Error loading history item:', error);
+        addMessage('Could not load this analysis.', 'assistant');
+    }
+}
+
+async function deleteHistoryItem(event, auditId) {
+    event.stopPropagation();
+
+    if (!confirm('Delete this analysis?')) return;
+
+    try {
+        const response = await fetch(`/api/history/${auditId}`, {
+            method: 'DELETE'
+        });
+
+        if (response.ok) {
+            // Remove from DOM
+            const item = document.querySelector(`.history-item[data-id="${auditId}"]`);
+            if (item) {
+                item.remove();
+            }
+
+            // Check if list is empty
+            const historyList = document.getElementById('history-list');
+            if (historyList && historyList.children.length === 0) {
+                historyList.innerHTML = '<div class="empty-state">No history yet</div>';
+            }
+        }
+    } catch (error) {
+        console.error('Error deleting history item:', error);
+    }
+}
+
+function formatDate(timestamp) {
+    if (!timestamp) return '';
+    const date = new Date(timestamp);
+    const now = new Date();
+    const diff = now - date;
+
+    if (diff < 60000) return 'Just now';
+    if (diff < 3600000) return `${Math.floor(diff / 60000)}m ago`;
+    if (diff < 86400000) return `${Math.floor(diff / 3600000)}h ago`;
+    return date.toLocaleDateString();
+}
+
+// Load history on page load
+document.addEventListener('DOMContentLoaded', loadHistory);
+
+// ========================================
+// File Attachment (Inline)
+// ========================================
+let attachedFiles = [];
+
+function handleFileAttach(event) {
+    const files = Array.from(event.target.files);
+    if (files.length === 0) return;
+
+    // Add files to attached list
+    for (const file of files) {
+        if (!attachedFiles.find(f => f.name === file.name)) {
+            attachedFiles.push(file);
+        }
+    }
+
+    updateAttachedFilesUI();
+    updateSendButton();
+
+    // Clear the input so same file can be selected again
+    event.target.value = '';
+}
+
+function updateAttachedFilesUI() {
+    const container = document.getElementById('attached-files');
+    if (!container) return;
+
+    if (attachedFiles.length === 0) {
+        container.style.display = 'none';
+        container.innerHTML = '';
+        return;
+    }
+
+    container.style.display = 'flex';
+    container.innerHTML = attachedFiles.map((file, index) => `
+        <div class="attached-file">
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+                <polyline points="14 2 14 8 20 8"/>
+            </svg>
+            <span>${escapeHtml(file.name)}</span>
+            <button type="button" class="remove-file" onclick="removeAttachedFile(${index})">×</button>
+        </div>
+    `).join('');
+}
+
+function removeAttachedFile(index) {
+    attachedFiles.splice(index, 1);
+    updateAttachedFilesUI();
+    updateSendButton();
+}
+
+// ========================================
+// Send Button Visibility
+// ========================================
+function updateSendButton() {
+    const sendBtn = document.getElementById('send-btn');
+    const messageInput = document.getElementById('message-input');
+
+    if (!sendBtn || !messageInput) return;
+
+    const hasText = messageInput.value.trim().length > 0;
+    const hasFiles = attachedFiles.length > 0;
+
+    if (hasText || hasFiles) {
+        sendBtn.classList.remove('hidden');
+    } else {
+        sendBtn.classList.add('hidden');
+    }
+}
+
+// ========================================
+// Chat UI
+// ========================================
 const chatMessages = document.getElementById('chat-messages');
 const messageInput = document.getElementById('message-input');
 const sendBtn = document.getElementById('send-btn');
@@ -72,19 +302,8 @@ setMode('verify');
 function useExample(element) {
     const text = element.textContent;
     messageInput.value = text;
-
-    // Auto-detect mode from example text
-    if (text.toLowerCase().startsWith('verify:')) {
-        currentMode = 'verify';
-    } else if (text.toLowerCase().includes('hidden premises') || text.toLowerCase().includes('assumptions')) {
-        currentMode = 'premises';
-    } else if (text.toLowerCase().includes('research gaps') || text.toLowerCase().includes('what don\'t we know')) {
-        currentMode = 'gaps';
-    } else if (text.toLowerCase().startsWith('explain:') || text.toLowerCase().includes('why might')) {
-        currentMode = 'explain';
-    }
-
     messageInput.focus();
+    updateSendButton();
 }
 
 async function sendMessage(event) {
@@ -93,19 +312,33 @@ async function sendMessage(event) {
     let message = messageInput.value.trim();
     if (!message || isProcessing) return;
 
-    // Add mode prefix if set
-    if (currentMode && modePrefixes[currentMode]) {
-        message = modePrefixes[currentMode] + message;
+    // Auto-detect mode from message content
+    const lowerMessage = message.toLowerCase();
+    let detectedMode = 'verify'; // Default
+
+    if (lowerMessage.includes('hidden premise') || lowerMessage.includes('assumption') || lowerMessage.includes('premises in')) {
+        detectedMode = 'premises';
+    } else if (lowerMessage.includes('research gap') || lowerMessage.includes('what don\'t we know') || lowerMessage.includes('what is unknown')) {
+        detectedMode = 'gaps';
+    } else if (lowerMessage.startsWith('why ') || lowerMessage.startsWith('how does') || lowerMessage.startsWith('explain')) {
+        detectedMode = 'explain';
+    } else if (message.length > 1500) {
+        // Long text is likely a paper/abstract
+        detectedMode = 'analyze';
+    }
+
+    // Add mode prefix for backend
+    if (modePrefixes[detectedMode]) {
+        message = modePrefixes[detectedMode] + message;
     }
 
     isProcessing = true;
     sendBtn.disabled = true;
 
+    // Display user's message (original, without prefix)
     addMessage(messageInput.value.trim(), 'user');
     messageInput.value = '';
     messageInput.style.height = 'auto';
-    currentMode = null;
-    messageInput.placeholder = 'Ask a question or paste a claim to verify...';
 
     const loadingEl = showLoading();
 
@@ -142,6 +375,11 @@ async function sendMessage(event) {
         isProcessing = false;
         sendBtn.disabled = false;
         messageInput.focus();
+
+        // Clear attached files after send
+        attachedFiles = [];
+        updateAttachedFilesUI();
+        updateSendButton();
     }
 }
 
@@ -184,8 +422,47 @@ function addResult(data) {
                 </div>
     `;
 
-    // Show thinking process if available
-    if (data.thinking_process) {
+    // Study quality note (new - shows evidence strength)
+    if (data.study_quality_note) {
+        html += `
+            <div class="result-section study-quality">
+                <span class="quality-label">Evidence Base:</span>
+                <span class="quality-value">${escapeHtml(data.study_quality_note)}</span>
+            </div>
+        `;
+    }
+
+    // Specific metrics (new - shows exact biomarkers/measurements)
+    if (data.specific_metrics && data.specific_metrics.length > 0) {
+        html += `
+            <div class="result-section metrics-section">
+                <h4>Key Measurements</h4>
+                <div class="metrics-tags">
+                    ${data.specific_metrics.map(m => `<span class="metric-tag">${escapeHtml(m)}</span>`).join('')}
+                </div>
+            </div>
+        `;
+    }
+
+    // Show thinking process with phase explanations (improved)
+    if (data.thinking_steps && data.thinking_steps.length > 0) {
+        html += `
+            <div class="result-section thinking-section">
+                <h4>How I Reached This Conclusion</h4>
+                <div class="phase-grid">
+                    ${data.thinking_steps.map(step => `
+                        <div class="phase-card">
+                            <div class="phase-header">
+                                <span class="phase-title">${escapeHtml(step.title || 'Phase')}</span>
+                                <span class="phase-status ${getStatusClass(step.status)}">${escapeHtml(step.status || '')}</span>
+                            </div>
+                            <p class="phase-explanation">${escapeHtml(step.content || '')}</p>
+                        </div>
+                    `).join('')}
+                </div>
+            </div>
+        `;
+    } else if (data.thinking_process) {
         html += `
             <div class="result-section thinking-section">
                 <h4>How I Reached This Conclusion</h4>
@@ -206,6 +483,25 @@ function addResult(data) {
         `;
     }
 
+    // Citations/Sources section
+    if (data.sources && data.sources.length > 0) {
+        html += `
+            <div class="result-section sources-section">
+                <h4>Sources</h4>
+                <ul class="sources-list">
+                    ${data.sources.map(s => `
+                        <li class="source-item">
+                            <span class="source-title">${escapeHtml(s.title || s)}</span>
+                            ${s.authors ? `<span class="source-authors">${escapeHtml(s.authors)}</span>` : ''}
+                            ${s.year ? `<span class="source-year">(${s.year})</span>` : ''}
+                            ${s.url ? `<a href="${escapeHtml(s.url)}" target="_blank" class="source-link">View</a>` : ''}
+                        </li>
+                    `).join('')}
+                </ul>
+            </div>
+        `;
+    }
+
     // Uncertainties as simple list (no yellow boxes)
     if (data.knowledge_gaps && data.knowledge_gaps.length > 0) {
         html += `
@@ -218,25 +514,22 @@ function addResult(data) {
         `;
     }
 
-    // Show thinking steps if available (collapsible)
-    if (data.thinking_steps && data.thinking_steps.length > 0) {
-        html += `
-            <details class="thinking-details">
-                <summary>Show reasoning steps</summary>
-                ${data.thinking_steps.map(step => `
-                    <div class="thinking-step">
-                        <strong>${escapeHtml(step.title || 'Step')}</strong>
-                        <p>${escapeHtml(step.content || step)}</p>
-                    </div>
-                `).join('')}
-            </details>
-        `;
-    }
-
     html += '</div></div>';
     div.innerHTML = html;
     chatMessages.appendChild(div);
     scrollToBottom();
+}
+
+function getStatusClass(status) {
+    if (!status) return '';
+    const s = status.toLowerCase();
+    if (s.includes('strong') || s.includes('well-tested') || s.includes('clear') || s.includes('comprehensive')) {
+        return 'status-good';
+    } else if (s.includes('some') || s.includes('partial') || s.includes('limited')) {
+        return 'status-partial';
+    } else {
+        return 'status-weak';
+    }
 }
 
 function addPremiseAnalysis(data) {

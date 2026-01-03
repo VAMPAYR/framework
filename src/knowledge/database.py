@@ -9,7 +9,7 @@ Based on the E-S framework by Albaraa Mesawi.
 import logging
 from pathlib import Path
 from typing import Optional, List, Dict, Any
-from datetime import datetime
+from datetime import datetime, timezone
 import json
 import sqlite3
 from contextlib import contextmanager
@@ -177,6 +177,47 @@ class Database:
             logger.info(f"Saved audit {audit.id}")
             return audit.id
     
+    def save_chat_result(self, query: str, result: Dict[str, Any]) -> str:
+        """
+        Save a chat verification result to history.
+        
+        Args:
+            query: The user's original query
+            result: The response dict from handle_direct_verification
+        
+        Returns:
+            The generated audit ID
+        """
+        import uuid
+        audit_id = str(uuid.uuid4())
+        
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            
+            cursor.execute("""
+                INSERT INTO audit_histories (
+                    id, created_at, query, entity_description,
+                    projection_description, success, failure_code,
+                    conclusion, reasoning_summary, overall_confidence,
+                    needs_human_review, full_result
+                ) VALUES (?, datetime('now'), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                audit_id,
+                query,
+                query,  # entity_description = query
+                query,  # projection_description = query
+                1 if result.get("success", False) else 0,
+                None,  # failure_code
+                result.get("content", ""),
+                result.get("thinking_process", ""),
+                (result.get("confidence", 0) / 100.0),  # Convert percentage to decimal
+                0,  # needs_human_review
+                json.dumps(result)
+            ))
+            
+            logger.info(f"Saved chat result {audit_id}")
+            return audit_id
+    
     def get_audit(self, audit_id: str) -> Optional[AuditResult]:
         """Retrieve an audit by ID."""
         with self._get_connection() as conn:
@@ -231,6 +272,17 @@ class Database:
             cursor.execute(sql, params)
             return [dict(row) for row in cursor.fetchall()]
     
+    def delete_audit(self, audit_id: str) -> bool:
+        """Delete an audit from the database."""
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "DELETE FROM audit_histories WHERE id = ?",
+                (audit_id,)
+            )
+            conn.commit()
+            return cursor.rowcount > 0
+    
     # ========================================
     # Laws Operations
     # ========================================
@@ -254,7 +306,7 @@ class Database:
                 law.confidence,
                 1 if law.meta_stable else 0,
                 sources_json,
-                datetime.utcnow().isoformat()
+                datetime.now(timezone.utc).isoformat()
             ))
             
             return law.id

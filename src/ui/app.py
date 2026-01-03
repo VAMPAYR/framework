@@ -254,8 +254,24 @@ async def handle_direct_verification(query: str) -> dict:
     Analyze a claim using the ClaimAnalyzer.
     
     Uses type-specific analysis with iterative self-critique.
+    Also searches academic literature for supporting sources.
     """
+    # Search for academic sources
+    sources = await academic_searcher.search(query, limit_per_source=3)
+    
+    # Run analysis
     result = await claim_analyzer.analyze(query)
+    
+    # Format sources for frontend
+    formatted_sources = []
+    for source in sources[:5]:  # Top 5 sources
+        formatted_sources.append({
+            "title": source.title,
+            "authors": ", ".join(source.authors) if source.authors else None,
+            "year": source.year,
+            "url": source.url,
+            "citation_count": source.citation_count
+        })
     
     return {
         "type": "audit_result",
@@ -263,13 +279,18 @@ async def handle_direct_verification(query: str) -> dict:
         "confidence": result.confidence,
         "content": result.summary,
         "evidence": result.key_points,
+        "sources": formatted_sources,
         "knowledge_gaps": [
             {"description": u, "research_question": "What evidence would clarify this?"}
             for u in result.uncertainties
         ],
         "thinking_process": result.thinking_process,
         "thinking_steps": result.thinking_steps,
-        "claim_type": result.claim_type.value
+        "claim_type": result.claim_type.value,
+        # New fields for enhanced response quality
+        "specific_metrics": result.specific_metrics,
+        "study_quality_note": result.study_quality_note,
+        "phase_explanations": result.phase_explanations
     }
 
 
@@ -487,6 +508,13 @@ def chat():
             # Verify mode - use direct verification
             response = run_async(handle_direct_verification(clean_message))
         
+        # Save to history if it's an audit result
+        if response.get("type") == "audit_result":
+            try:
+                db.save_chat_result(clean_message, response)
+            except Exception as save_err:
+                logger.warning(f"Failed to save to history: {save_err}")
+        
         return jsonify(response)
         
     except Exception as e:
@@ -564,6 +592,52 @@ def get_stats():
         return jsonify(stats)
     except Exception as e:
         logger.error(f"Stats error: {e}")
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/history/<audit_id>")
+def get_audit_by_id(audit_id: str):
+    """Get a specific audit by ID."""
+    try:
+        audit = db.get_audit(audit_id)
+        if audit:
+            # Robust attribute access for backward compatibility
+            confidence = getattr(audit, 'overall_confidence', None) or getattr(audit, 'confidence', 0) or 0
+            content = getattr(audit, 'conclusion', '') or getattr(audit, 'reasoning_summary', '') or getattr(audit, 'summary', '')
+            evidence = getattr(audit, 'key_evidence', []) or []
+            
+            # Build query from entity/projection if available
+            query = ""
+            if hasattr(audit, 'entity') and audit.entity:
+                query = getattr(audit.entity, 'description', '')
+            if hasattr(audit, 'projection') and audit.projection:
+                proj_desc = getattr(audit.projection, 'description', '')
+                if proj_desc:
+                    query = f"{query} - {proj_desc}" if query else proj_desc
+            
+            return jsonify({
+                "type": "audit_result",
+                "success": getattr(audit, 'success', False),
+                "confidence": int(confidence * 100) if confidence else 0,
+                "content": content or "No summary available.",
+                "evidence": evidence,
+                "knowledge_gaps": [],
+                "query": query or "Historical Analysis"
+            })
+        return jsonify({"error": "Audit not found"}), 404
+    except Exception as e:
+        logger.error(f"Get audit error: {e}")
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/history/<audit_id>", methods=["DELETE"])
+def delete_audit(audit_id: str):
+    """Delete an audit from history."""
+    try:
+        db.delete_audit(audit_id)
+        return jsonify({"success": True})
+    except Exception as e:
+        logger.error(f"Delete audit error: {e}")
         return jsonify({"error": str(e)}), 500
 
 

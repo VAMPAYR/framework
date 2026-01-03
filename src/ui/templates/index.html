@@ -4,61 +4,112 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>E-S Framework - Knowledge Verification</title>
+    <title>E-S Framework</title>
     <link rel="stylesheet" href="/static/css/style.css">
 </head>
 
 <body>
-    <div class="app-container">
-        <!-- Header -->
-        <header class="header">
-            <h1>E-S Framework</h1>
-            <p>Rigorous knowledge verification based on the Essentialist-Stability methodology</p>
-        </header>
-
-        <!-- Chat Messages -->
-        <div class="chat-container">
-            <div class="chat-messages" id="chat-messages">
-                <!-- Welcome -->
-                <div class="message assistant">
-                    <p><strong>What can I help you verify or analyze?</strong></p>
-                    <p>Select an analysis mode above the input, then paste your content.</p>
-
-                    <p style="margin-top: 16px;"><strong>Example questions:</strong></p>
-                    <ul class="example-list">
-                        <li onclick="useExample(this)">Verify: Regular exercise improves cardiovascular health</li>
-                        <li onclick="useExample(this)">What are the hidden premises in: AI will replace most jobs by
-                            2030?</li>
-                        <li onclick="useExample(this)">What research gaps exist in understanding long COVID?</li>
-                        <li onclick="useExample(this)">Explain: Why might lithium-ion batteries degrade over time?</li>
-                    </ul>
-
-                    <p class="info-note">I use the E-S framework to provide rigorous,
-                        honest answers. I'll tell you what's known, what's uncertain, and what I can't verify.</p>
-                </div>
+    <div class="app-layout">
+        <!-- Sidebar (History Only) -->
+        <aside class="sidebar" id="sidebar">
+            <div class="sidebar-header">
+                <span class="sidebar-title">History</span>
+                <button class="sidebar-close" onclick="toggleSidebar()">×</button>
             </div>
 
-            <!-- Input -->
-            <div class="input-area">
-                <div class="mode-selector">
-                    <label for="mode-select">Mode:</label>
-                    <select id="mode-select" onchange="handleModeChange(this.value)">
-                        <option value="verify">Verify Claim</option>
-                        <option value="premises">Analyze Premises</option>
-                        <option value="gaps">Find Gaps</option>
-                        <option value="explain">Explain</option>
-                        <option value="analyze">Full Paper Analysis</option>
-                    </select>
+            <div class="sidebar-section">
+                <div class="section-label">Recent</div>
+                <div class="history-list" id="history-list">
+                    <div class="empty-state">No history yet</div>
                 </div>
-                <form id="chat-form" onsubmit="sendMessage(event)">
-                    <div class="input-wrapper">
-                        <textarea id="message-input" placeholder="Enter a claim to verify..." rows="3"
-                            onkeydown="handleKeyDown(event)"></textarea>
-                        <button type="submit" id="send-btn">Analyze</button>
+            </div>
+        </aside>
+
+        <!-- Main -->
+        <main class="main-content">
+            <div class="app-container">
+                <!-- Controls -->
+                <div class="top-controls">
+                    <button class="icon-btn" id="sidebar-toggle" onclick="toggleSidebar()" title="History">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none"
+                            stroke="currentColor" stroke-width="2">
+                            <line x1="3" y1="12" x2="21" y2="12" />
+                            <line x1="3" y1="6" x2="21" y2="6" />
+                            <line x1="3" y1="18" x2="21" y2="18" />
+                        </svg>
+                    </button>
+                    <button class="icon-btn" id="theme-toggle" onclick="toggleTheme()" title="Toggle theme">
+                        <svg id="sun-icon" xmlns="http://www.w3.org/2000/svg" width="20" height="20" fill="none"
+                            viewBox="0 0 24 24" stroke="currentColor">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364 6.364l-.707-.707M6.343 6.343l-.707-.707m12.728 0l-.707.707M6.343 17.657l-.707.707M16 12a4 4 0 11-8 0 4 4 0 018 0z" />
+                        </svg>
+                        <svg id="moon-icon" style="display:none" xmlns="http://www.w3.org/2000/svg" width="20"
+                            height="20" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                d="M20.354 15.354A9 9 0 018.646 3.646 9.003 9.003 0 0012 21a9.003 9.003 0 008.354-5.646z" />
+                        </svg>
+                    </button>
+                </div>
+
+                <!-- Chat -->
+                <div class="chat-container">
+                    <div class="chat-messages" id="chat-messages">
+                        <!-- Welcome -->
+                        <div class="message assistant welcome-message">
+                            <div class="welcome-header">
+                                <h1>E-S Framework</h1>
+                                <p class="subtitle">Research verification</p>
+                            </div>
+
+                            <div class="examples">
+                                <button class="example-btn" onclick="useExample(this)">Regular exercise improves
+                                    cardiovascular health</button>
+                                <button class="example-btn" onclick="useExample(this)">AI will replace most jobs by
+                                    2030</button>
+                                <button class="example-btn" onclick="useExample(this)">What gaps exist in long COVID
+                                    research?</button>
+                                <button class="example-btn" onclick="useExample(this)">Why do lithium batteries
+                                    degrade?</button>
+                            </div>
+                        </div>
                     </div>
-                </form>
+
+                    <!-- Input -->
+                    <div class="input-area">
+                        <form id="chat-form" onsubmit="sendMessage(event)">
+                            <!-- Attached Files Preview -->
+                            <div class="attached-files" id="attached-files" style="display:none"></div>
+
+                            <div class="input-wrapper">
+                                <!-- Attach Button -->
+                                <label class="attach-btn" for="file-input" title="Attach PDF">
+                                    <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24"
+                                        fill="none" stroke="currentColor" stroke-width="2">
+                                        <path
+                                            d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" />
+                                    </svg>
+                                </label>
+                                <input type="file" id="file-input" multiple accept=".pdf"
+                                    onchange="handleFileAttach(event)" style="display:none">
+
+                                <!-- Text Input -->
+                                <textarea id="message-input" placeholder="Ask anything..." rows="1"
+                                    onkeydown="handleKeyDown(event)" oninput="updateSendButton()"></textarea>
+
+                                <!-- Send Button (hidden initially) -->
+                                <button type="submit" id="send-btn" class="hidden" title="Send">
+                                    <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24"
+                                        fill="currentColor">
+                                        <path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z" />
+                                    </svg>
+                                </button>
+                            </div>
+                        </form>
+                    </div>
+                </div>
             </div>
-        </div>
+        </main>
     </div>
 
     <script src="/static/js/app.js"></script>
