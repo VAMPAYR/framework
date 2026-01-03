@@ -1309,3 +1309,43 @@ body {
         --text-secondary: #333;
     }
 }
+
+/* ========================================
+   Site Footer
+   ======================================== */
+.site-footer {
+    position: fixed;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    background-color: var(--bg-secondary);
+    border-top: 1px solid var(--border-color);
+    padding: var(--space-sm) var(--space-lg);
+    z-index: 100;
+}
+
+.footer-content {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    gap: var(--space-lg);
+    font-size: 0.75rem;
+    color: var(--text-muted);
+}
+
+.early-dev {
+    padding: 2px 8px;
+    background-color: var(--warning-bg);
+    color: var(--warning-color);
+    border-radius: var(--radius-sm);
+    font-weight: 500;
+}
+
+.copyright {
+    color: var(--text-secondary);
+}
+
+/* Adjust main content for footer */
+.app-container {
+    padding-bottom: 50px;
+}

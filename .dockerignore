@@ -1,0 +1,36 @@
+# Git
+.git
+.gitignore
+
+# Python
+__pycache__
+*.py[cod]
+*$py.class
+*.so
+.Python
+.venv
+venv
+ENV
+
+# IDE
+.vscode
+.idea
+*.swp
+*.swo
+
+# Testing
+.pytest_cache
+.coverage
+htmlcov
+
+# Local data (will be recreated)
+data/*.db
+
+# Docs
+*.md
+!README.md
+
+# Misc
+.env.local
+.DS_Store
+Thumbs.db
