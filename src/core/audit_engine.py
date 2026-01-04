@@ -7,7 +7,7 @@ This is the core engine that orchestrates the 5-phase audit process.
 Based on the E-S framework by Albaraa Mesawi.
 """
 
-from typing import Optional, List, Tuple
+from typing import Optional, List, Tuple, Dict, Any
 from datetime import datetime
 import logging
 
@@ -17,6 +17,7 @@ from .models import (
     PhaseResult, StabilityMetrics, CounterExample,
     AuditResult, AuditRequest, Source
 )
+from .stability_calculator import StabilityCalculator
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +54,9 @@ class ESProjectionAudit:
         self.ai_client = ai_client
         self.knowledge_base = knowledge_base
         self.confidence_threshold = CONFIDENCE_THRESHOLD
+        
+        # Quantitative Audit calculator (Appendix A)
+        self.stability_calculator = StabilityCalculator()
     
     async def run_audit(
         self,
@@ -230,13 +234,25 @@ class ESProjectionAudit:
         entity: Entity,
         essence: Optional[Essence],
         horizon: Optional[str],
-        sources: List[Source]
+        sources: List[Source],
+        acceptance_bounds: Optional[Dict[str, tuple]] = None
     ) -> Tuple[PhaseResult, Optional[StabilityMetrics]]:
         """
         Phase 2: Audit the stability of the essence over the projection horizon.
         
+        Implements both:
+        - Quantitative Audit (QA): When numeric data is available (d_X > G)
+        - Qualitative Audit: When numeric data is unavailable (AI assessment)
+        
         Checks: d_X > G(Δt) (margin exceeds drift budget)
         Fails: STABILITY_UNWARRANTED if margin insufficient
+        
+        Args:
+            entity: The entity being evaluated
+            essence: The essence definition
+            horizon: Projection horizon (e.g., "1 year", "10 years")
+            sources: Knowledge sources
+            acceptance_bounds: Optional explicit bounds for K_X (enables QA)
         """
         logger.info("Phase 2: Stability Audit")
         
@@ -245,64 +261,176 @@ class ESProjectionAudit:
             interferences = await self.ai_client.extract_interference_catalog(
                 entity, essence, sources
             )
-            stability_assessment = await self.ai_client.assess_stability(
-                entity, essence, interferences, horizon, sources
-            )
         else:
             interferences = []
-            stability_assessment = {
-                "margin_description": "Unable to assess margin without AI client",
-                "drift_description": "Unable to assess drift without AI client",
-                "certificate_holds": None,
-                "confidence": 0.0
-            }
         
-        metrics = StabilityMetrics(
-            margin_description=stability_assessment.get("margin_description"),
-            drift_budget_description=stability_assessment.get("drift_description"),
-            certificate_holds=stability_assessment.get("certificate_holds")
-        )
+        # Parse horizon to numeric value for QA
+        delta_t = self._parse_horizon(horizon)
         
-        confidence = stability_assessment.get("confidence", 0.0)
-        certificate = stability_assessment.get("certificate_holds")
+        # Check if entity has numeric indicator data for Quantitative Audit
+        has_numeric_data = self._has_numeric_indicators(entity)
         
-        if certificate is True and confidence >= self.confidence_threshold:
-            return (
-                PhaseResult(
-                    phase=AuditPhase.STABILITY,
-                    passed=True,
-                    reasoning="The entity's structural margin appears sufficient to "
-                              "withstand the anticipated drift over the projection horizon.",
-                    confidence=confidence
-                ),
-                metrics
+        if has_numeric_data and delta_t is not None:
+            # ==========================================
+            # Quantitative Audit (Appendix A)
+            # ==========================================
+            logger.info("Phase 2: Using Quantitative Audit (numeric data available)")
+            
+            metrics = self.stability_calculator.perform_quantitative_audit(
+                entity=entity,
+                essence=essence,
+                interferences=interferences,
+                delta_t=delta_t,
+                acceptance_bounds=acceptance_bounds
             )
-        elif certificate is False:
-            return (
-                PhaseResult(
-                    phase=AuditPhase.STABILITY,
-                    passed=False,
-                    failure_code=FailureCode.STABILITY_UNWARRANTED,
-                    reasoning="The stability margin may be insufficient for the projection "
-                              "horizon. Known interferences could exceed the entity's capacity.",
-                    confidence=confidence
-                ),
-                metrics
-            )
+            
+            # QA provides high confidence when certificate holds
+            if metrics.certificate_holds is True:
+                confidence = 0.95  # High confidence from QA
+                return (
+                    PhaseResult(
+                        phase=AuditPhase.STABILITY,
+                        passed=True,
+                        reasoning=f"Quantitative stability certified: margin ({metrics.margin:.4f}) "
+                                  f"exceeds drift budget ({metrics.drift_budget:.4f}). "
+                                  f"The entity's structural capacity exceeds anticipated environmental load.",
+                        confidence=confidence
+                    ),
+                    metrics
+                )
+            else:
+                confidence = 0.90  # Still high confidence that it fails
+                return (
+                    PhaseResult(
+                        phase=AuditPhase.STABILITY,
+                        passed=False,
+                        failure_code=FailureCode.STABILITY_UNWARRANTED,
+                        reasoning=f"Quantitative audit failed: drift budget ({metrics.drift_budget:.4f}) "
+                                  f"exceeds or equals margin ({metrics.margin:.4f}). "
+                                  f"Known interferences may exceed the entity's capacity.",
+                        confidence=confidence
+                    ),
+                    metrics
+                )
         else:
-            # Uncertain - need human review
-            return (
-                PhaseResult(
-                    phase=AuditPhase.STABILITY,
-                    passed=False,
-                    failure_code=FailureCode.STABILITY_UNWARRANTED,
-                    reasoning="Could not determine stability with sufficient confidence. "
-                              "More domain-specific information is needed.",
-                    confidence=confidence,
-                    needs_human_review=True
-                ),
-                metrics
+            # ==========================================
+            # Qualitative Audit (AI-based assessment)
+            # ==========================================
+            logger.info("Phase 2: Using Qualitative Audit (no numeric data)")
+            
+            if self.ai_client:
+                stability_assessment = await self.ai_client.assess_stability(
+                    entity, essence, interferences, horizon, sources
+                )
+            else:
+                stability_assessment = {
+                    "margin_description": "Unable to assess margin without AI client",
+                    "drift_description": "Unable to assess drift without AI client",
+                    "certificate_holds": None,
+                    "confidence": 0.0
+                }
+            
+            metrics = StabilityMetrics(
+                margin_description=stability_assessment.get("margin_description"),
+                drift_budget_description=stability_assessment.get("drift_description"),
+                certificate_holds=stability_assessment.get("certificate_holds")
             )
+            
+            confidence = stability_assessment.get("confidence", 0.0)
+            certificate = stability_assessment.get("certificate_holds")
+            
+            if certificate is True and confidence >= self.confidence_threshold:
+                return (
+                    PhaseResult(
+                        phase=AuditPhase.STABILITY,
+                        passed=True,
+                        reasoning="The entity's structural margin appears sufficient to "
+                                  "withstand the anticipated drift over the projection horizon.",
+                        confidence=confidence
+                    ),
+                    metrics
+                )
+            elif certificate is False:
+                return (
+                    PhaseResult(
+                        phase=AuditPhase.STABILITY,
+                        passed=False,
+                        failure_code=FailureCode.STABILITY_UNWARRANTED,
+                        reasoning="The stability margin may be insufficient for the projection "
+                                  "horizon. Known interferences could exceed the entity's capacity.",
+                        confidence=confidence
+                    ),
+                    metrics
+                )
+            else:
+                # Uncertain - need human review
+                return (
+                    PhaseResult(
+                        phase=AuditPhase.STABILITY,
+                        passed=False,
+                        failure_code=FailureCode.STABILITY_UNWARRANTED,
+                        reasoning="Could not determine stability with sufficient confidence. "
+                                  "More domain-specific information is needed.",
+                        confidence=confidence,
+                        needs_human_review=True
+                    ),
+                    metrics
+                )
+    
+    def _parse_horizon(self, horizon: Optional[str]) -> Optional[float]:
+        """
+        Parse horizon string to numeric value (in years).
+        
+        Examples: "1 year" -> 1.0, "6 months" -> 0.5, "10 years" -> 10.0
+        """
+        if not horizon:
+            return None
+        
+        horizon_lower = horizon.lower().strip()
+        
+        # Try to extract number and unit
+        import re
+        match = re.match(r'([\d.]+)\s*(\w+)', horizon_lower)
+        if not match:
+            return None
+        
+        value = float(match.group(1))
+        unit = match.group(2)
+        
+        # Convert to years
+        if 'year' in unit:
+            return value
+        elif 'month' in unit:
+            return value / 12.0
+        elif 'week' in unit:
+            return value / 52.0
+        elif 'day' in unit:
+            return value / 365.0
+        elif 'hour' in unit:
+            return value / (365.0 * 24.0)
+        elif 'cycle' in unit or 'step' in unit:
+            # For discrete steps, use as-is (domain-specific)
+            return value
+        
+        return value  # Assume years if no unit recognized
+    
+    def _has_numeric_indicators(self, entity: Entity) -> bool:
+        """
+        Check if entity has numeric indicator data for QA.
+        
+        QA requires numeric values in observed_indicators or current_state.
+        """
+        indicators = entity.observed_indicators or entity.current_state or {}
+        
+        if not indicators:
+            return False
+        
+        # Check if any values are numeric
+        for value in indicators.values():
+            if isinstance(value, (int, float)):
+                return True
+        
+        return False
     
     # ========================================
     # Phase 3: Conditions Verification

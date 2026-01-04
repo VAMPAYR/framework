@@ -9,7 +9,7 @@ Based on the E-S framework by Albaraa Mesawi.
 
 from enum import Enum
 from typing import Optional, List, Dict, Any
-from datetime import datetime
+from datetime import datetime, timezone
 from pydantic import BaseModel, Field
 import uuid
 
@@ -192,7 +192,7 @@ class AuditResult(BaseModel):
     the final verdict, and supporting evidence.
     """
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    created_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     
     # Input summary
     entity: Entity
