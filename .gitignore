@@ -50,3 +50,12 @@ models/
 secrets/
 *.pem
 *.key
+
+# Runtime data (regenerable)
+data/es_framework.db
+data/pdfs/
+data/vectors/
+cloudrun_logs.txt
+
+# Orphaned test data
+json analysis test/

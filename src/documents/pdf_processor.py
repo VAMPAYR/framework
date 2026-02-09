@@ -160,8 +160,8 @@ class PDFProcessor:
     def chunk_text(
         self,
         text: str,
-        chunk_size: int = 1000,
-        overlap: int = 200
+        chunk_size: int = 500,  # Smaller chunks for better precision
+        overlap: int = 100     # Reduced overlap
     ) -> List[str]:
         """
         Split text into overlapping chunks for embedding.

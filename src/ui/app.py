@@ -24,6 +24,7 @@ from ..core.audit_engine import ESProjectionAudit
 from ..core.gap_analysis import GapAnalyzer
 from ..core.claim_analyzer import ClaimAnalyzer
 from ..core.paper_analyzer import PaperAnalyzer
+from ..core.paper_workflow import PaperWorkflowOrchestrator, WorkflowMode
 from ..ai.gemini_client import GeminiClient
 from ..ai.academic_client import AcademicSearcher
 from ..documents.pdf_processor import PDFProcessor
@@ -76,13 +77,23 @@ limiter = Limiter(
 # Initialize components
 db = Database()
 gemini = GeminiClient()
-academic_searcher = AcademicSearcher()
+academic_searcher = AcademicSearcher(ai_client=gemini)  # Pass AI for relevance filtering
 pdf_processor = PDFProcessor()
-rag_system = RAGSystem()
+# Lazy-load RAG system to reduce cold start time and memory pressure
+_rag_system = None
+
+def get_rag_system():
+    """Lazy-load RAG system on first use."""
+    global _rag_system
+    if _rag_system is None:
+        _rag_system = RAGSystem()
+    return _rag_system
+
 gap_analyzer = GapAnalyzer()
 audit_engine = ESProjectionAudit(ai_client=gemini)
 claim_analyzer = ClaimAnalyzer(ai_client=gemini)
 paper_analyzer = PaperAnalyzer(ai_client=gemini)
+paper_workflow = PaperWorkflowOrchestrator(ai_client=gemini, pdf_processor=pdf_processor)
 
 
 # ========================================
@@ -254,17 +265,17 @@ async def handle_direct_verification(query: str) -> dict:
     Analyze a claim using the ClaimAnalyzer.
     
     Uses type-specific analysis with iterative self-critique.
-    Also searches academic literature for supporting sources.
+    Searches academic literature, filters for relevance, and integrates into analysis.
     """
-    # Search for academic sources
-    sources = await academic_searcher.search(query, limit_per_source=3)
+    # Search and filter for relevant academic sources (AI-powered filtering)
+    sources = await academic_searcher.search_and_filter(query, limit_per_source=10)
     
-    # Run analysis
-    result = await claim_analyzer.analyze(query)
+    # Run analysis with filtered sources integrated into the prompt
+    result = await claim_analyzer.analyze(query, sources=sources)
     
     # Format sources for frontend
     formatted_sources = []
-    for source in sources[:5]:  # Top 5 sources
+    for source in sources[:5]:  # Top 5 relevant sources
         formatted_sources.append({
             "title": source.title,
             "authors": ", ".join(source.authors) if source.authors else None,
@@ -287,10 +298,22 @@ async def handle_direct_verification(query: str) -> dict:
         "thinking_process": result.thinking_process,
         "thinking_steps": result.thinking_steps,
         "claim_type": result.claim_type.value,
-        # New fields for enhanced response quality
+        # Enhanced response quality fields
         "specific_metrics": result.specific_metrics,
         "study_quality_note": result.study_quality_note,
-        "phase_explanations": result.phase_explanations
+        "phase_explanations": result.phase_explanations,
+        # New root cause fix fields
+        "causal_mechanism": result.causal_mechanism,
+        "context_comparison": result.context_comparison,
+        "why_evidence_mixed": result.why_evidence_mixed,
+        "sources_used": result.sources_used,
+        # Philosophical debate fields
+        "positions": result.positions,
+        "big_picture": result.big_picture,
+        "why_unresolved": result.why_unresolved,
+        "recent_developments": result.recent_developments,
+        "key_terms": result.key_terms,
+        "further_reading": result.further_reading
     }
 
 
@@ -382,13 +405,19 @@ def index():
     return render_template("index.html")
 
 
+@app.route("/paper-workflow")
+def paper_workflow_page():
+    """Paper workflow page for analysis and generation."""
+    return render_template("paper_workflow.html")
+
+
 @app.route("/api/health")
 def health():
     """Health check endpoint."""
     return jsonify({
         "status": "ok",
         "gemini_available": gemini.is_available,
-        "rag_available": rag_system.is_available,
+        "rag_available": get_rag_system().is_available,
         "database": "connected"
     })
 
@@ -555,7 +584,7 @@ def upload_pdf():
         
         if source and hasattr(source, "_full_text"):
             # Add to RAG system
-            rag_system.add_source(source, source._full_text)
+            get_rag_system().add_source(source, source._full_text)
             
             return jsonify({
                 "success": True,
@@ -571,6 +600,171 @@ def upload_pdf():
         logger.error(f"Upload error: {e}", exc_info=True)
         return jsonify({"error": str(e)}), 500
 
+
+@app.route("/api/paper-workflow", methods=["POST"])
+@limiter.limit("10 per minute")
+def paper_workflow_endpoint():
+    """
+    Paper workflow endpoint for mission-critical paper analysis and generation.
+    
+    Modes:
+    - ANALYZE: Verify claims in provided paper text or PDF
+    - GENERATE: Interview-based paper generation with verification
+    
+    Rate limited to 10 requests per minute (verification is API-intensive).
+    """
+    try:
+        data = request.get_json()
+        
+        if not data:
+            return jsonify({"error": "No data provided", "type": "error"}), 400
+        
+        action = data.get("action", "analyze")
+        
+        # ANALYZE MODE
+        if action == "analyze":
+            paper_text = data.get("paper_text", "")
+            pdf_path = data.get("pdf_path")
+            
+            # Extract text from PDF if provided
+            if pdf_path and not paper_text:
+                paper_text = run_async(paper_workflow.extract_text_from_pdf(pdf_path))
+                if not paper_text:
+                    return jsonify({
+                        "error": "Could not extract text from PDF",
+                        "type": "error"
+                    }), 400
+            
+            if not paper_text:
+                return jsonify({
+                    "error": "No paper text or PDF provided",
+                    "type": "error"
+                }), 400
+            
+            # Run analysis
+            report = run_async(paper_workflow.analyze_paper(paper_text))
+            
+            return jsonify({
+                "type": "paper_analysis_report",
+                "total_claims": report.total_claims,
+                "supported_claims": report.supported_claims,
+                "unsupported_claims": report.unsupported_claims,
+                "uncertain_claims": report.uncertain_claims,
+                "overall_reliability": report.overall_reliability,
+                "recommendations": report.recommendations,
+                "claims": [
+                    {
+                        "original": c.original_claim,
+                        "status": c.status.value,
+                        "confidence": c.confidence,
+                        "sources": c.sources,
+                        "explanation": c.explanation,
+                        "flagged_text": c.flagged_text,
+                        "alternatives": c.suggested_alternatives
+                    }
+                    for c in report.claims
+                ]
+            })
+        
+        # GENERATE MODE - Start Interview
+        elif action == "start_interview":
+            question, state = run_async(paper_workflow.start_interview())
+            return jsonify({
+                "type": "interview_question",
+                "question": question,
+                "state": {
+                    "topic": state.topic,
+                    "problem_statement": state.problem_statement,
+                    "is_complete": state.is_complete,
+                    "questions_asked": len(state.questions_asked)
+                }
+            })
+        
+        # GENERATE MODE - Continue Interview
+        elif action == "continue_interview":
+            response = data.get("response", "")
+            state_data = data.get("state", {})
+            
+            # Reconstruct state
+            from ..core.paper_workflow import InterviewState
+            state = InterviewState(
+                topic=state_data.get("topic", ""),
+                user_knowledge=state_data.get("user_knowledge", ""),
+                problem_statement=state_data.get("problem_statement", ""),
+                audience=state_data.get("audience", ""),
+                methodology_notes=state_data.get("methodology_notes", ""),
+                questions_asked=state_data.get("questions_asked", []),
+                answers=state_data.get("answers", []),
+                is_complete=state_data.get("is_complete", False)
+            )
+            
+            next_q, updated_state = run_async(paper_workflow.continue_interview(response, state))
+            
+            return jsonify({
+                "type": "interview_question" if not updated_state.is_complete else "interview_complete",
+                "question": next_q if not updated_state.is_complete else None,
+                "message": next_q if updated_state.is_complete else None,
+                "state": {
+                    "topic": updated_state.topic,
+                    "problem_statement": updated_state.problem_statement,
+                    "user_knowledge": updated_state.user_knowledge,
+                    "audience": updated_state.audience,
+                    "methodology_notes": updated_state.methodology_notes,
+                    "questions_asked": updated_state.questions_asked,
+                    "answers": updated_state.answers,
+                    "is_complete": updated_state.is_complete
+                }
+            })
+        
+        # GENERATE MODE - Generate Paper
+        elif action == "generate_paper":
+            state_data = data.get("state", {})
+            
+            from ..core.paper_workflow import InterviewState
+            state = InterviewState(
+                topic=state_data.get("topic", ""),
+                user_knowledge=state_data.get("user_knowledge", ""),
+                problem_statement=state_data.get("problem_statement", ""),
+                audience=state_data.get("audience", ""),
+                methodology_notes=state_data.get("methodology_notes", ""),
+                questions_asked=state_data.get("questions_asked", []),
+                answers=state_data.get("answers", []),
+                is_complete=True
+            )
+            
+            paper = run_async(paper_workflow.generate_paper(state))
+            
+            return jsonify({
+                "type": "generated_paper",
+                "title": paper.title,
+                "overall_confidence": paper.overall_confidence,
+                "total_claims_verified": paper.total_claims_verified,
+                "total_claims_flagged": paper.total_claims_flagged,
+                "warnings": paper.warnings,
+                "sections": [
+                    {
+                        "name": s.section_name,
+                        "content": s.content,
+                        "claims_verified": s.claims_verified,
+                        "claims_flagged": s.claims_flagged,
+                        "flagged_statements": s.flagged_statements
+                    }
+                    for s in paper.sections
+                ]
+            })
+        
+        else:
+            return jsonify({
+                "error": f"Unknown action: {action}. Use 'analyze', 'start_interview', 'continue_interview', or 'generate_paper'",
+                "type": "error"
+            }), 400
+            
+    except Exception as e:
+        logger.error(f"Paper workflow error: {e}", exc_info=True)
+        return jsonify({
+            "type": "error",
+            "error": str(e) if settings.flask_debug else "Paper workflow failed"
+        }), 500
 
 @app.route("/api/history")
 def get_history():

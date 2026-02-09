@@ -387,16 +387,21 @@ function addMessage(content, sender) {
     const div = document.createElement('div');
     div.className = `message ${sender}`;
     div.innerHTML = formatText(content);
-    chatMessages.appendChild(div);
-    scrollToBottom();
+    appendToChat(div);
 }
 
 function addResult(data) {
     const div = document.createElement('div');
     div.className = 'message assistant';
 
+    // Check if this is a philosophical debate
+    const isDebate = data.claim_type === 'open_debate' || (data.positions && data.positions.length > 0);
+
     let statusText, statusClass;
-    if (data.success && data.confidence >= 70) {
+    if (isDebate) {
+        statusText = 'Open Debate';
+        statusClass = 'debate';
+    } else if (data.success && data.confidence >= 70) {
         statusText = 'Verified';
         statusClass = 'verified';
     } else if (data.confidence >= 40) {
@@ -408,13 +413,13 @@ function addResult(data) {
     }
 
     let html = `
-        <div class="result-card">
+        <div class="result-card ${isDebate ? 'debate-result' : ''}">
             <div class="result-header">
                 <div class="result-status">
                     <div class="status-dot ${statusClass}"></div>
                     <strong>${statusText}</strong>
                 </div>
-                <span class="confidence">${data.confidence}% confidence</span>
+                ${!isDebate ? `<span class="confidence">${data.confidence}% confidence</span>` : '<span class="confidence">Ongoing philosophical debate</span>'}
             </div>
             <div class="result-body">
                 <div class="result-section">
@@ -422,12 +427,115 @@ function addResult(data) {
                 </div>
     `;
 
-    // Study quality note (new - shows evidence strength)
-    if (data.study_quality_note) {
+    // PHILOSOPHICAL DEBATE: Show positions with full detail
+    if (isDebate && data.positions && data.positions.length > 0) {
+        html += `<div class="result-section debate-positions">
+            <h4>Major Positions in This Debate</h4>`;
+
+        for (const pos of data.positions) {
+            html += `
+                <div class="position-card">
+                    <h5 class="position-name">${escapeHtml(pos.name || 'Position')}</h5>
+                    <p class="position-idea">${escapeHtml(pos.core_idea || '')}</p>
+                    ${pos.analogy ? `<p class="position-analogy"><em>Analogy:</em> ${escapeHtml(pos.analogy)}</p>` : ''}
+                    ${pos.key_proponents && pos.key_proponents.length > 0 ?
+                    `<p class="position-proponents"><strong>Key proponents:</strong> ${pos.key_proponents.map(p => escapeHtml(p)).join(', ')}</p>` : ''}
+                    ${pos.supporting_arguments && pos.supporting_arguments.length > 0 ?
+                    `<div class="position-arguments">
+                            <strong>Arguments for:</strong>
+                            <ul>${pos.supporting_arguments.map(a => `<li>${escapeHtml(a)}</li>`).join('')}</ul>
+                        </div>` : ''}
+                    ${pos.main_criticisms && pos.main_criticisms.length > 0 ?
+                    `<div class="position-criticisms">
+                            <strong>Criticisms:</strong>
+                            <ul>${pos.main_criticisms.map(c => `<li>${escapeHtml(c)}</li>`).join('')}</ul>
+                        </div>` : ''}
+                </div>
+            `;
+        }
+        html += `</div>`;
+
+        // Recent developments
+        if (data.recent_developments) {
+            html += `
+                <div class="result-section recent-developments">
+                    <h4>Recent Developments</h4>
+                    <p>${escapeHtml(data.recent_developments)}</p>
+                </div>
+            `;
+        }
+
+        // Why unresolved
+        if (data.why_unresolved) {
+            html += `
+                <div class="result-section why-unresolved">
+                    <h4>Why This Debate Continues</h4>
+                    <p>${escapeHtml(data.why_unresolved)}</p>
+                </div>
+            `;
+        }
+
+        // Key terms
+        if (data.key_terms && data.key_terms.length > 0) {
+            html += `
+                <div class="result-section key-terms">
+                    <h4>Key Concepts</h4>
+                    <div class="terms-list">
+                        ${data.key_terms.map(t => `<span class="term-tag">${escapeHtml(t)}</span>`).join('')}
+                    </div>
+                </div>
+            `;
+        }
+
+        // Further reading
+        if (data.further_reading && data.further_reading.length > 0) {
+            html += `
+                <div class="result-section further-reading">
+                    <h4>Further Exploration</h4>
+                    <ul>
+                        ${data.further_reading.map(r => `<li>${escapeHtml(r)}</li>`).join('')}
+                    </ul>
+                </div>
+            `;
+        }
+    }
+
+    // NON-DEBATE: Study quality note (new - shows evidence strength)
+    if (!isDebate && data.study_quality_note) {
         html += `
             <div class="result-section study-quality">
                 <span class="quality-label">Evidence Base:</span>
                 <span class="quality-value">${escapeHtml(data.study_quality_note)}</span>
+            </div>
+        `;
+    }
+
+    // NON-DEBATE: Causal mechanism (explains A → B → C pathway)
+    if (!isDebate && data.causal_mechanism && data.causal_mechanism !== 'Not a causal claim' && data.causal_mechanism !== 'Mechanism unknown') {
+        html += `
+            <div class="result-section mechanism-section">
+                <h4>How It Works</h4>
+                <p class="mechanism-chain">${escapeHtml(data.causal_mechanism)}</p>
+            </div>
+        `;
+    }
+
+    // Context comparison (new - what's being compared)
+    if (data.context_comparison) {
+        html += `
+            <div class="result-section context-section">
+                <h4>Key Context</h4>
+                <p>${escapeHtml(data.context_comparison)}</p>
+            </div>
+        `;
+    }
+
+    // Why evidence is mixed (new - explains contradicting findings)
+    if (data.why_evidence_mixed) {
+        html += `
+            <div class="result-section mixed-evidence-section">
+                <h4>Why Evidence Appears Mixed</h4>
+                <p>${escapeHtml(data.why_evidence_mixed)}</p>
             </div>
         `;
     }
@@ -516,8 +624,7 @@ function addResult(data) {
 
     html += '</div></div>';
     div.innerHTML = html;
-    chatMessages.appendChild(div);
-    scrollToBottom();
+    appendToChat(div);
 }
 
 function getStatusClass(status) {
@@ -578,8 +685,7 @@ function addPremiseAnalysis(data) {
 
     html += '</div></div>';
     div.innerHTML = html;
-    chatMessages.appendChild(div);
-    scrollToBottom();
+    appendToChat(div);
 }
 
 function addGapAnalysis(data) {
@@ -628,8 +734,7 @@ function addGapAnalysis(data) {
 
     html += '</div></div>';
     div.innerHTML = html;
-    chatMessages.appendChild(div);
-    scrollToBottom();
+    appendToChat(div);
 }
 
 function addExplanation(data) {
@@ -661,8 +766,7 @@ function addExplanation(data) {
     `;
 
     div.innerHTML = html;
-    chatMessages.appendChild(div);
-    scrollToBottom();
+    appendToChat(div);
 }
 
 function addPaperAnalysis(data) {
@@ -793,8 +897,7 @@ function addPaperAnalysis(data) {
 
     html += '</div></div>';
     div.innerHTML = html;
-    chatMessages.appendChild(div);
-    scrollToBottom();
+    appendToChat(div);
 }
 
 
@@ -828,9 +931,21 @@ function showLoading() {
     const div = document.createElement('div');
     div.className = 'loading';
     div.innerHTML = '<div class="loading-spinner"></div><span>Searching and analyzing...</span>';
-    chatMessages.appendChild(div);
-    scrollToBottom();
+    appendToChat(div);
     return div;
+}
+
+// Helper to append elements to chat and handle scrolling
+function appendToChat(element) {
+    chatMessages.appendChild(element);
+
+    // Add has-messages class for proper layout
+    const container = document.querySelector('.chat-container');
+    if (container && !container.classList.contains('has-messages')) {
+        container.classList.add('has-messages');
+    }
+
+    scrollToBottom();
 }
 
 function formatText(text) {
@@ -849,5 +964,8 @@ function escapeHtml(text) {
 }
 
 function scrollToBottom() {
-    chatMessages.scrollTop = chatMessages.scrollHeight;
+    const container = document.querySelector('.chat-container');
+    if (container) {
+        container.scrollTop = container.scrollHeight;
+    }
 }

@@ -97,7 +97,7 @@ body.dark {
 .top-controls {
     display: flex;
     justify-content: space-between;
-    margin-bottom: var(--space-lg);
+    padding: var(--space-md);
 }
 
 .icon-btn {
@@ -129,49 +129,61 @@ body.dark {
     box-sizing: border-box;
 }
 
-html {
+html,
+body {
     font-size: 16px;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    height: 100%;
+    overflow: hidden;
 }
 
 body {
     font-family: var(--font-sans);
-    background-color: var(--bg-secondary);
+    background-color: var(--bg-primary);
     color: var(--text-primary);
     line-height: 1.6;
 }
 
 /* ========================================
-   Layout - App with Sidebar
+   Layout - App with Sidebar (FIXED: No scroll when empty)
    ======================================== */
 .app-layout {
     display: flex;
-    min-height: 100vh;
+    height: 100%;
 }
 
 .main-content {
     flex: 1;
     min-width: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    height: 100%;
     position: relative;
 }
 
 .app-container {
     max-width: 720px;
+    width: 100%;
     margin: 0 auto;
-    padding: var(--space-xl) var(--space-md);
-    min-height: 100vh;
-    background-color: var(--bg-primary);
+    padding: var(--space-md);
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    padding-bottom: 120px;
+    /* Space for fixed input */
 }
 
 @media (min-width: 768px) {
     .app-container {
-        padding: var(--space-2xl) var(--space-xl);
+        padding: var(--space-xl) var(--space-xl);
+        padding-bottom: 140px;
     }
 }
 
 /* ========================================
-   Sidebar
+   Sidebar (Always hidden by default, toggleable)
    ======================================== */
 .sidebar {
     width: 280px;
@@ -191,13 +203,7 @@ body {
 
 .sidebar.open {
     transform: translateX(0);
-}
-
-@media (min-width: 1024px) {
-    .sidebar {
-        position: relative;
-        transform: translateX(0);
-    }
+    box-shadow: var(--shadow-lg);
 }
 
 .sidebar-header {
@@ -227,12 +233,6 @@ body {
 
 .sidebar-close:hover {
     color: var(--text-primary);
-}
-
-@media (min-width: 1024px) {
-    .sidebar-close {
-        display: none;
-    }
 }
 
 .sidebar-section {
@@ -502,18 +502,34 @@ body {
 }
 
 /* ========================================
-   Chat Container
+   Chat Container - Always scrollable
    ======================================== */
 .chat-container {
+    flex: 1;
     display: flex;
     flex-direction: column;
-    gap: var(--space-lg);
+    min-height: 0;
+    overflow-y: auto;
+    padding-bottom: var(--space-lg);
+}
+
+/* Center welcome when no messages */
+.chat-container:not(.has-messages) {
+    justify-content: center;
+    align-items: center;
+}
+
+/* Align to top when there are messages */
+.chat-container.has-messages {
+    justify-content: flex-start;
+    align-items: stretch;
 }
 
 .chat-messages {
     display: flex;
     flex-direction: column;
     gap: var(--space-md);
+    width: 100%;
 }
 
 /* ========================================
@@ -564,6 +580,8 @@ body {
     padding: var(--space-2xl) var(--space-lg);
     border: none;
     background: transparent;
+    width: 100%;
+    max-width: 500px;
 }
 
 .welcome-header {
@@ -1062,13 +1080,21 @@ body {
 }
 
 /* ========================================
-   Input Area
+   Input Area (FIXED: Anchored at bottom)
    ======================================== */
 .input-area {
-    position: sticky;
-    bottom: 0;
-    background: linear-gradient(to bottom, transparent, var(--bg-primary) 20%);
-    padding: var(--space-lg) 0 var(--space-md);
+    position: fixed;
+    bottom: 50px;
+    left: 0;
+    right: 0;
+    padding: var(--space-md) var(--space-lg);
+    background: linear-gradient(to top, var(--bg-primary) 80%, transparent);
+    z-index: 50;
+}
+
+.input-area>form {
+    max-width: 720px;
+    margin: 0 auto;
 }
 
 .input-wrapper {
@@ -1343,9 +1369,4 @@ body {
 
 .copyright {
     color: var(--text-secondary);
-}
-
-/* Adjust main content for footer */
-.app-container {
-    padding-bottom: 50px;
 }

@@ -11,6 +11,30 @@ A general-purpose AI system implementing the Essentialist-Stability (E-S) Projec
 - **Explain** - Get step-by-step reasoning
 - **Full Paper Analysis** - Comprehensive analysis of premises, claims, gaps, and methodology
 
+### Paper Workflow (Anti-Hallucination System)
+
+Mission-critical paper analysis and generation with **zero tolerance for unverified claims**.
+
+**Key Features:**
+- **Tiered Confidence Gating**: Claims require ≥80% confidence to pass, 60-79% flagged for review
+- **Self-Citation Detection**: Prevents AI from citing its own generated content
+- **Source Quality Scoring**: Evaluates sources by domain (.edu, .gov), recency, and citations
+- **Exponential Backoff**: Auto-retry with increasing delays on rate limits
+
+**API Endpoint:** `POST /api/paper-workflow`
+```json
+// Analyze existing paper
+{"action": "analyze", "paper_text": "..."}
+
+// Generate new paper via interview
+{"action": "start_interview"}
+{"action": "continue_interview", "response": "...", "state": {...}}
+{"action": "generate_paper", "state": {...}}
+```
+
+**Frontend:** Visit `/paper-workflow` for the UI
+
+
 ### Security
 - Rate limiting (30 requests/min for chat, 10/hr for uploads)
 - Security headers (CSP, X-Frame-Options, HSTS)
@@ -65,6 +89,7 @@ src/
 ├── core/           # E-S framework logic
 │   ├── audit_engine.py    # Main 5-phase audit
 │   ├── paper_analyzer.py  # Full paper analysis
+│   ├── paper_workflow.py  # Anti-hallucination workflow
 │   ├── claim_analyzer.py  # Claim verification
 │   ├── gap_analysis.py    # Gap detection
 │   └── models.py          # Data models
@@ -78,9 +103,10 @@ src/
 │   └── database.py
 └── ui/             # Web interface
     ├── app.py      # Flask API with security
-    ├── templates/  # HTML
+    ├── templates/  # HTML (index, paper_workflow)
     └── static/     # CSS, JS
 ```
+
 
 ## Configuration
 

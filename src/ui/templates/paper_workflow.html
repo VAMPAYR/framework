@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Paper Workflow - E-S Framework</title>
+    <meta name="description"
+        content="Mission-critical paper analysis and generation with anti-hallucination verification">
+    <link rel="stylesheet" href="/static/css/style.css">
+    <link rel="stylesheet" href="/static/css/paper-workflow.css">
+</head>
+
+<body>
+    <div class="app-layout">
+        <!-- Main Content -->
+        <main class="main-content">
+            <div class="app-container paper-workflow-container">
+                <!-- Header -->
+                <header class="workflow-header">
+                    <div class="header-content">
+                        <a href="/" class="back-link">← Back to Chat</a>
+                        <h1>Paper Workflow</h1>
+                        <p class="subtitle">Mission-critical verification • Zero hallucination</p>
+                    </div>
+                </header>
+
+                <!-- Mode Selector -->
+                <div class="mode-selector">
+                    <button class="mode-btn active" data-mode="analyze" onclick="selectMode('analyze')">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none"
+                            stroke="currentColor" stroke-width="2">
+                            <circle cx="11" cy="11" r="8"></circle>
+                            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                        </svg>
+                        <span>Analyze Paper</span>
+                        <small>Verify claims in existing paper</small>
+                    </button>
+                    <button class="mode-btn" data-mode="generate" onclick="selectMode('generate')">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none"
+                            stroke="currentColor" stroke-width="2">
+                            <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path>
+                            <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path>
+                        </svg>
+                        <span>Generate Paper</span>
+                        <small>Create verified paper via interview</small>
+                    </button>
+                </div>
+
+                <!-- Analyze Mode Panel -->
+                <div id="analyze-panel" class="mode-panel active">
+                    <!-- Input Section -->
+                    <div class="input-section">
+                        <div class="input-tabs">
+                            <button class="input-tab active" onclick="switchInputTab('paste')">Paste Text</button>
+                            <button class="input-tab" onclick="switchInputTab('upload')">Upload PDF</button>
+                        </div>
+
+                        <div id="paste-tab" class="tab-content active">
+                            <textarea id="paper-text"
+                                placeholder="Paste your paper text here for claim verification..."></textarea>
+                        </div>
+
+                        <div id="upload-tab" class="tab-content">
+                            <div class="upload-zone" id="upload-zone">
+                                <input type="file" id="pdf-input" accept=".pdf" onchange="handlePdfUpload(event)">
+                                <div class="upload-placeholder">
+                                    <svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24"
+                                        fill="none" stroke="currentColor" stroke-width="1.5">
+                                        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                                        <polyline points="14 2 14 8 20 8"></polyline>
+                                    </svg>
+                                    <span>Drop PDF here or click to browse</span>
+                                    <small>Supports academic papers, research articles</small>
+                                </div>
+                            </div>
+                            <div id="pdf-preview" class="pdf-preview hidden">
+                                <span class="pdf-name"></span>
+                                <button class="pdf-remove" onclick="removePdf()">×</button>
+                            </div>
+                        </div>
+
+                        <button id="analyze-btn" class="primary-btn" onclick="analyzePaper()">
+                            <span>Analyze Paper</span>
+                            <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24"
+                                fill="none" stroke="currentColor" stroke-width="2">
+                                <line x1="5" y1="12" x2="19" y2="12"></line>
+                                <polyline points="12 5 19 12 12 19"></polyline>
+                            </svg>
+                        </button>
+                    </div>
+
+                    <!-- Results Section -->
+                    <div id="analysis-results" class="results-section hidden">
+                        <div class="results-header">
+                            <h2>Analysis Report</h2>
+                            <div style="display: flex; gap: 10px; align-items: center;">
+                                <button class="secondary-btn" onclick="exportAnalysis()">📥 Export JSON</button>
+                                <div class="reliability-badge" id="reliability-badge">
+                                    <span class="reliability-label">Reliability:</span>
+                                    <span class="reliability-value"></span>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="stats-row">
+                            <div class="stat-card supported">
+                                <span class="stat-value" id="supported-count">0</span>
+                                <span class="stat-label">Supported</span>
+                            </div>
+                            <div class="stat-card review">
+                                <span class="stat-value" id="review-count">0</span>
+                                <span class="stat-label">Needs Review</span>
+                            </div>
+                            <div class="stat-card unsupported">
+                                <span class="stat-value" id="unsupported-count">0</span>
+                                <span class="stat-label">Unsupported</span>
+                            </div>
+                        </div>
+
+                        <div id="claims-list" class="claims-list" style="max-height: 600px; overflow-y: auto;">
+                            <!-- Claims will be populated here -->
+                        </div>
+
+                        <div id="recommendations" class="recommendations-section hidden">
+                            <h3>Recommendations</h3>
+                            <ul id="recommendations-list"></ul>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Generate Mode Panel -->
+                <div id="generate-panel" class="mode-panel">
+                    <!-- Interview Chat -->
+                    <div id="interview-section" class="interview-section">
+                        <div class="interview-header">
+                            <h2>Paper Generation Interview</h2>
+                            <div class="progress-indicator">
+                                <span id="question-count">Question 1 of ~6</span>
+                                <div class="progress-bar">
+                                    <div class="progress-fill" id="interview-progress" style="width: 16%"></div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div id="interview-messages" class="interview-messages">
+                            <!-- Interview messages will appear here -->
+                        </div>
+
+                        <div class="interview-input">
+                            <textarea id="interview-response" placeholder="Type your response..."></textarea>
+                            <button id="continue-btn" class="primary-btn" onclick="continueInterview()">
+                                <span>Continue</span>
+                                <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24"
+                                    fill="none" stroke="currentColor" stroke-width="2">
+                                    <line x1="5" y1="12" x2="19" y2="12"></line>
+                                    <polyline points="12 5 19 12 12 19"></polyline>
+                                </svg>
+                            </button>
+                        </div>
+
+                        <button id="start-interview-btn" class="secondary-btn" onclick="startInterview()">
+                            Start Interview
+                        </button>
+                    </div>
+
+                    <!-- Generated Paper -->
+                    <div id="generated-paper" class="generated-paper-section hidden">
+                        <div class="paper-header">
+                            <h2 id="paper-title">Generated Paper</h2>
+                            <div class="paper-meta">
+                                <span class="confidence-badge" id="paper-confidence">Confidence: 0%</span>
+                                <span class="claims-badge" id="paper-claims">0 verified / 0 flagged</span>
+                            </div>
+                        </div>
+
+                        <div id="paper-warnings" class="paper-warnings hidden">
+                            <!-- Warnings will appear here -->
+                        </div>
+
+                        <div id="paper-sections" class="paper-sections">
+                            <!-- Paper sections will appear here -->
+                        </div>
+
+                        <div class="paper-actions">
+                            <button class="secondary-btn" onclick="exportPaper('markdown')">Export Markdown</button>
+                            <button class="secondary-btn" onclick="exportPaper('latex')">Export LaTeX</button>
+                            <button class="primary-btn" onclick="copyPaper()">Copy to Clipboard</button>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Loading Overlay -->
+                <div id="loading-overlay" class="loading-overlay hidden">
+                    <div class="spinner"></div>
+                    <span id="loading-message">Verifying claims...</span>
+                </div>
+            </div>
+        </main>
+    </div>
+
+    <footer class="site-footer">
+        <div class="footer-content">
+            <span class="early-dev">Anti-Hallucination System</span>
+            <span class="copyright">© 2026 Albaraa Mesawi. All rights reserved.</span>
+        </div>
+    </footer>
+
+    <script src="/static/js/paper-workflow.js"></script>
+</body>
+
+</html>

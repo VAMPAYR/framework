@@ -134,10 +134,8 @@ class VectorStore:
             if self.index is None:
                 dimension = embeddings.shape[1]
                 self.index = faiss.IndexFlatIP(dimension)  # Inner product for cosine
-                # Normalize for cosine similarity
-                faiss.normalize_L2(embeddings)
             
-            # Add to index
+            # Normalize for cosine similarity (only once)
             faiss.normalize_L2(embeddings)
             self.index.add(embeddings)
             

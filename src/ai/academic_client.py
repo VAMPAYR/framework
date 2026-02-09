@@ -248,11 +248,13 @@ class AcademicSearcher:
     Unified interface for searching across multiple academic APIs.
     
     Combines results from Semantic Scholar and Consensus.
+    Includes AI-powered relevance filtering.
     """
     
-    def __init__(self):
+    def __init__(self, ai_client=None):
         self.semantic_scholar = SemanticScholarClient()
         self.consensus = ConsensusClient()
+        self.ai_client = ai_client
     
     async def search(
         self,
@@ -288,6 +290,133 @@ class AcademicSearcher:
         unique_sources.sort(key=lambda s: s.credibility_score, reverse=True)
         
         return unique_sources
+    
+    async def search_and_filter(
+        self,
+        claim: str,
+        limit_per_source: int = 10
+    ) -> List[Source]:
+        """
+        Search for sources and filter by AI-judged relevance to the claim.
+        
+        Uses AI to extract optimal search keywords, then filters results.
+        """
+        # Use AI to extract better search keywords
+        search_query = await self._extract_search_query(claim)
+        
+        # Get initial results with optimized query
+        sources = await self.search(search_query, limit_per_source)
+        
+        # Filter by relevance if AI client available
+        if self.ai_client and self.ai_client.is_available and sources:
+            sources = await self.filter_by_relevance(claim, sources)
+        
+        return sources
+    
+    async def _extract_search_query(self, claim: str) -> str:
+        """Extract optimal academic search keywords from a claim."""
+        if not self.ai_client or not self.ai_client.is_available:
+            return claim
+        
+        prompt = f"""Extract the most effective academic search query for this claim.
+
+CLAIM: {claim}
+
+Your task: Create a search query optimized for academic databases like Semantic Scholar.
+
+Rules:
+1. Focus on technical/medical terms, not conversational language
+2. Include the core scientific concepts (e.g., "saturated fatty acids", "cardiovascular disease", "atherosclerosis")
+3. NO question words (is, does, can, etc.)
+4. NO articles (a, an, the)
+5. Include key mechanisms or outcomes if relevant
+
+Examples:
+- "Does exercise help depression?" → "exercise physical activity depression treatment RCT meta-analysis"
+- "Is coffee bad for your heart?" → "coffee caffeine cardiovascular disease heart health epidemiology"
+- "Can vitamin D cure COVID?" → "vitamin D deficiency COVID-19 treatment clinical trial"
+
+Return ONLY the search query, no explanation."""
+
+        try:
+            result = await self.ai_client._generate(prompt)
+            if result:
+                query = result.strip().replace('"', '').replace('\n', ' ')[:200]
+                logger.info(f"Extracted search query: '{query}' from claim: '{claim[:50]}...'")
+                return query
+        except Exception as e:
+            logger.warning(f"Query extraction failed: {e}")
+        
+        return claim  # Fallback to original claim
+    
+    async def filter_by_relevance(
+        self,
+        claim: str,
+        sources: List[Source]
+    ) -> List[Source]:
+        """
+        Use AI to dynamically filter sources by relevance to the claim.
+        
+        Uses strict filtering criteria - better to return fewer highly-relevant
+        papers than many weakly-related ones.
+        """
+        if not sources or not self.ai_client:
+            return sources
+        
+        # Format sources for AI evaluation
+        papers_text = "\n".join([
+            f"{i}. \"{s.title}\" ({s.year or 'unknown year'}) - {s.content_snippet[:200] if s.content_snippet else 'No abstract'}..."
+            for i, s in enumerate(sources)
+        ])
+        
+        prompt = f"""You are a STRICT academic relevance filter. Your job is to identify ONLY papers that DIRECTLY address the specific claim.
+
+CLAIM: {claim}
+
+PAPERS:
+{papers_text}
+
+STRICT INCLUSION CRITERIA - a paper is relevant ONLY if it:
+✓ Studies the EXACT phenomenon/relationship in the claim
+✓ Provides direct evidence (for or against) about this specific topic
+✓ Is a meta-analysis, systematic review, or RCT on this exact topic
+✓ Explains mechanisms directly relevant to this claim
+
+AUTOMATIC REJECTION - exclude papers that:
+✗ Study a DIFFERENT phenomenon that happens to share keywords
+✗ Are about food processing, manufacturing, or product development (unless the claim is specifically about that)
+✗ Focus on methodology without findings relevant to this claim
+✗ Study animals when the claim is about humans (unless mechanism studies)
+✗ Are tangentially related but don't directly address the claim
+
+EXAMPLES OF TANGENTIAL PAPERS TO REJECT:
+- "Tomato peels as fat replacer" for a claim about cardiovascular disease
+- "Cooking methods affecting fat content" for a claim about health effects
+- "Consumer preferences for low-fat products" for a biological claim
+
+Return JSON:
+{{"relevant_indices": [0, 2], "reasoning": "Paper 1 excluded because it studies X not Y..."}}
+
+Be AGGRESSIVE in filtering. If in doubt, EXCLUDE. It's better to return 2 highly-relevant papers than 10 weakly-related ones."""
+
+        try:
+            result = await self.ai_client._generate_json(prompt)
+            if result and "relevant_indices" in result:
+                relevant_indices = result["relevant_indices"]
+                filtered = [sources[i] for i in relevant_indices if i < len(sources)]
+                logger.info(f"Filtered {len(sources)} sources to {len(filtered)} relevant ones: {result.get('reasoning', '')}")
+                # If AI found some relevant papers, use them
+                # If AI was too aggressive (0 results), fall back to top 3 by credibility
+                if filtered:
+                    return filtered
+                else:
+                    logger.warning("AI filter too aggressive, falling back to top 3 by credibility")
+                    return sources[:3]
+        except Exception as e:
+            logger.warning(f"Relevance filtering failed: {e}")
+        
+        # On complete failure, return top 3 rather than nothing
+        return sources[:3]
     
     async def search_for_laws(
         self,

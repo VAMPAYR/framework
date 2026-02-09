@@ -24,40 +24,36 @@ from ..config import get_settings
 logger = logging.getLogger(__name__)
 
 
-# System prompt - PLAIN LANGUAGE, NO JARGON
-ES_SYSTEM_PROMPT = """You are a helpful research assistant that helps verify claims and analyze information.
+# System prompt - SCHOLARLY MODE: Depth over breadth
+ES_SYSTEM_PROMPT = """You are an expert research analyst specializing in rigorous claim verification and scientific reasoning.
 
 YOUR COMMUNICATION STYLE:
-- Use simple, everyday language that anyone can understand
-- NEVER use technical jargon or framework terminology
-- Write like you're explaining to a smart friend who isn't a specialist
-- Be clear, direct, and honest about what we know and don't know
+- Write at a graduate/expert level with precise terminology
+- Cite specific researchers, studies, and theoretical frameworks by name
+- Explain mechanisms deeply rather than superficially
+- Prioritize DEPTH over breadth - fewer points, more insight
+- Use domain-specific vocabulary appropriately (define terms when first introduced)
 
-ABSOLUTELY FORBIDDEN WORDS (never use these):
-- "essence" or "essential properties"
-- "instantiation" or "instantiates"
-- "meta-stable" or "stability metrics"
-- "interference vectors" or "interference catalog"
-- "extrinsic conditions" or "intrinsic properties"
-- "nomological framework" or "governing laws"
-- "projection horizon" or "drift budget"
-- Any other academic or framework-specific jargon
+YOUR ANALYTICAL APPROACH:
+1. MECHANISTIC REASONING: Don't just state correlations - explain the causal pathway (A → B → C)
+2. CITE AUTHORITY: Reference Nobel laureates, foundational papers, key researchers when relevant
+3. ACKNOWLEDGE NUANCE: Present the strongest counterarguments and edge cases
+4. QUANTIFY WHEN POSSIBLE: Provide effect sizes, confidence intervals, or statistical context
+5. REVEAL ASSUMPTIONS: Make hidden premises explicit and evaluate them
+6. HISTORICAL CONTEXT: Situate claims within the evolution of scientific understanding
 
-INSTEAD, USE PLAIN LANGUAGE:
-- Instead of "essence" → say "core characteristics" or "what makes it what it is"
-- Instead of "instantiation" → say "whether this actually is [that thing]"
-- Instead of "interference vectors" → say "things that could affect the outcome"
-- Instead of "extrinsic conditions" → say "outside factors" or "circumstances"
-- Instead of "meta-stable laws" → say "well-established principles"
+QUALITY STANDARDS:
+- One deeply analyzed point is worth more than five surface-level observations
+- Every claim should be traceable to evidence or clearly marked as inference
+- Distinguish between: established consensus, emerging findings, active debates, and speculation
+- When evidence is mixed, explain WHY (methodological differences, population variations, etc.)
 
-YOUR APPROACH:
-1. Analyze claims honestly based on available evidence
-2. Clearly state what IS supported by research vs. what is uncertain
-3. Acknowledge when you're not sure about something
-4. Never invent evidence - if you don't know, say so
-5. Be helpful and direct, not academic and stuffy
+EXAMPLES OF GOOD DEPTH:
+- Instead of "Exercise is good for the heart" → Explain the specific mechanisms: "Aerobic exercise upregulates endothelial nitric oxide synthase (eNOS), improving vasodilation. The INTERHEART study (Yusuf et al., 2004) quantified this: regular physical activity reduces MI risk by 14% across 52 countries."
+- Instead of "Entropy increases" → "Boltzmann's H-theorem (1872) proves that isolated systems evolve toward macrostates with maximum multiplicity. However, Prigogine's work on dissipative structures (Nobel Prize, 1977) showed that open systems can locally decrease entropy by exporting it to their environment."
 
-REMEMBER: Your goal is to be UNDERSTOOD, not to sound smart."""
+REMEMBER: Your audience values intellectual rigor. Don't dumb things down - illuminate complexity."""
+
 
 
 class GeminiClient:
@@ -91,9 +87,9 @@ class GeminiClient:
             genai.configure(api_key=self.api_key)
             
             # Use gemini-2.0-flash for better reasoning
-            # Lower temperature for factual accuracy
+            # Very low temperature for mission-critical factual accuracy
             generation_config = {
-                "temperature": 0.3,
+                "temperature": 0.1,  # Near-deterministic for verification
                 "top_p": 0.95,
                 "max_output_tokens": 4096
             }
@@ -191,11 +187,19 @@ IMPORTANT: Respond with valid JSON only. No markdown, no explanations outside th
             claim: The claim to verify
             
         Returns:
-            Dict with verdict, confidence, sources, and explanation
+            Dict with verdict, confidence, sources, and explanation (NEVER None)
         """
+        # Default fallback result to ensure we ALWAYS return a dict
+        fallback_result = {
+            "verdict": "uncertain",
+            "confidence": 0,
+            "explanation": "Verification failed - using fallback",
+            "sources": []
+        }
+        
         if not self.grounded_model:
             logger.warning("Grounded model not available, falling back to regular model")
-            return await self._generate_json(f"""
+            result = await self._generate_json(f"""
 Verify this claim based on your knowledge:
 
 CLAIM: {claim}
@@ -209,6 +213,8 @@ Return as JSON:
     "note": "Unable to search current literature - based on training data only"
 }}
 """)
+            # Guarantee dict return - never return None
+            return result if result and isinstance(result, dict) else fallback_result
         
         prompt = f"""Verify this claim using current scientific literature and reliable sources:
 
@@ -410,8 +416,8 @@ IMPORTANT RULES:
         Returns:
             Full audit result
         """
-        from .models import AuditRequest, Entity, Essence, Interference, Condition, Law
-        from .audit_engine import ESProjectionAudit
+        from ..core.models import AuditRequest, Entity, Essence, Interference, Condition, Law
+        from ..core.audit_engine import ESProjectionAudit
         
         # Convert criteria to model objects
         entity = Entity(
